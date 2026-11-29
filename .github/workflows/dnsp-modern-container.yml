@@ -3,8 +3,9 @@ name: DNSProxy Debian 13 OCI image
 "on":
   workflow_call:
     inputs:
-      ref:
-        required: true
+      staged_release_commit:
+        description: Immutable commit from the manual release preparation job
+        required: false
         type: string
     outputs:
       digest:
@@ -30,7 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && inputs.staged_release_commit || github.sha }}
       - name: Read source metadata
         id: source
         run: |
@@ -108,7 +109,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && inputs.staged_release_commit || github.sha }}
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           pattern: dnsp-oci-platform-*

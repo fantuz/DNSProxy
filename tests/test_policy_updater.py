@@ -55,6 +55,7 @@ class UpdaterTests(unittest.TestCase):
                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         cls.server = HTTPServer(('127.0.0.1', 0), Feed)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(cls.cert, key)
         cls.server.socket = context.wrap_socket(cls.server.socket, server_side=True)
         cls.worker = threading.Thread(target=cls.server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True)

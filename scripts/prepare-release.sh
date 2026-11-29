@@ -26,11 +26,13 @@ stage_refs=$(git ls-remote origin "$stage")
 prepared=$(printf '%s\n' "$stage_refs" | release_ref_commit "$stage")
 if [ -n "$prepared" ]; then
     # A retry of this run must reuse the staged commit and its package artifacts.
+    expected_blob=$(printf '%s\n' "$version" | git hash-object --stdin)
+    expected_entry=$(printf '100644 blob %s\tVERSION' "$expected_blob")
     git fetch --depth=2 origin "$stage"
     if [ "$(git rev-parse FETCH_HEAD)" != "$prepared" ] ||
        [ "$(git show -s --format=%P "$prepared")" != "$source" ] ||
        [ "$(git diff --name-only --no-renames "$source" "$prepared" --)" != VERSION ] ||
-       [ "$(git show "$prepared:VERSION")" != "$version" ]; then
+       [ "$(git ls-tree "$prepared" -- VERSION)" != "$expected_entry" ]; then
         printf 'Staging ref %s does not match the requested release\n' "$stage" >&2
         exit 1
     fi

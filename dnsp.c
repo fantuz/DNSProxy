@@ -1069,7 +1069,7 @@ User-Agent:Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko
    
     /* Problem in performing the http request ?? */
     if (ret < 0) {
-        debug_msg ("Error performing HTTP request (Error %d) - spot on !!!\n");
+        debug_msg ("Error performing HTTP request (Error %d) - spot on !!!\n", ret);
         printf("Error performing HTTP request (Error %d) - spot on !!!\n",ret);
         curl_easy_cleanup(ch);
 	//curl_share_cleanup(curlsh);
