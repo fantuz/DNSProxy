@@ -42,6 +42,19 @@ class HedgingTests(unittest.TestCase):
                 self.assertEqual(backup.received, [])
                 self.assertEqual(self.metric(metric, 'dnsp_upstream_hedges_started_total'), 0)
 
+    def test_cache_resumes_on_primary_after_backup_wins(self):
+        with self.endpoint('wait_answer') as primary, self.endpoint(address=bytes([192, 0, 2, 2])) as backup:
+            with self.proxy(self.url(primary), self.url(backup), '--cache-entries', '16',
+                            hedge_ms=150) as (port, metric):
+                self.assertTrue(self.udp(port).endswith(backup.address))
+                self.assertEqual(self.metric(metric, 'dnsp_cache_entries'), 0)
+                primary.mode = 'answer'
+                primary.release.set()
+                self.assertTrue(self.udp(port).endswith(primary.address))
+                self.assertTrue(self.udp(port).endswith(primary.address))
+                self.assertEqual(self.metric(metric, 'dnsp_cache_hits_total'), 1)
+                self.assertEqual(len(primary.received), 2)
+
     def test_backup_wins_once_and_late_primary_cannot_reply(self):
         with self.endpoint('wait_answer') as primary, \
              self.endpoint(address=b'\xc0\x00\x02\x02') as backup:

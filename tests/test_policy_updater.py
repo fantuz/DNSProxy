@@ -21,16 +21,23 @@ class Feed(BaseHTTPRequestHandler):
         if self.path == '/redirect':
             self.send_response(302)
             self.send_header('Location', self.server.redirect)
-        else:
-            self.send_response(200)
-            self.send_header('Content-Type', self.server.media)
-            self.send_header('Content-Length', str(len(self.server.body)))
+            self.end_headers()
+            return
+        body = self.server.body
+        self.send_response(200)
+        self.send_header('Content-Type', self.server.media)
+        if self.path == '/chunked':
+            self.send_header('Transfer-Encoding', 'chunked')
+            body = f'{len(body):x}\r\n'.encode() + body + b'\r\n0\r\n\r\n'
+        elif self.path != '/without-length':
+            self.send_header('Content-Length', str(len(body)))
+            if self.path == '/interrupted':
+                body = body.splitlines(keepends=True)[0]
         self.end_headers()
-        if self.path != '/redirect':
-            try:
-                self.wfile.write(self.server.body)
-            except OSError:
-                pass
+        try:
+            self.wfile.write(body)
+        except OSError:
+            pass
 
     def log_message(self, *_args):
         pass
@@ -99,6 +106,20 @@ class UpdaterTests(unittest.TestCase):
         self.server.body, self.server.media = b'ads.example\n', 'text/plain'
         self.assert_unchanged(self.run_update('--sha256', '0'*64))
         self.assert_unchanged(self.run_update('--max-bytes', '3'))
+
+    def test_interrupted_download_keeps_previous_rules(self):
+        self.server.body = b'first.example\nsecond.example\n'
+        result = self.run_update(url=self.url + '/interrupted')
+        self.assert_unchanged(result)
+        self.assertIn('Incomplete download', result.stderr)
+
+    def test_complete_downloads_without_content_length(self):
+        for path in ('/chunked', '/without-length'):
+            with self.subTest(path=path):
+                self.target.write_text('original.example\n')
+                result = self.run_update(url=self.url + path)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.target.read_bytes(), self.server.body)
 
     def test_https_redirects_and_certificate_verification(self):
         result = self.run_update(url=self.url + '/redirect')

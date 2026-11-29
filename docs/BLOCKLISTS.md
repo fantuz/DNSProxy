@@ -171,7 +171,10 @@ sudo dnsp-update-blocklist https://provider.example/domains.txt /etc/dnsp-modern
 
 The destination directory must already exist. Downloads use verified HTTPS,
 reject insecure redirects/credentials/HTML/compression, have socket and elapsed
-read time limits and a 64 MiB ceiling. The candidate is validated using the
+read time limits and a 64 MiB ceiling. If the server declares a
+`Content-Length`, the download must match it before validation. For feeds
+without a declared length, an independently obtained `--sha256` digest
+can verify that the complete expected file arrived. The candidate is validated using the
 actual resolver executable before a same-directory atomic replacement. The
 helper rejects symlink outputs, preserves existing POSIX owner/mode, flushes
 the file and POSIX directory, and retains the previous file on download or
