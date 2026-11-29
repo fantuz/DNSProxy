@@ -203,7 +203,9 @@ class DoH(http.server.BaseHTTPRequestHandler):
         if label in (b'coalesce', b'coalesce-fail', b'coalesce-nostore'):
             self.server.coalesce_gate.wait(5)
         status = 502 if label == b'coalesce-fail' else {65009: 502, 65017: 201}.get(typ, 200)
-        self.send_response(status)
+        # Packet-format tests compare exact wire TTLs. CacheDoH supplies Date
+        # explicitly when a test needs HTTP freshness metadata.
+        self.send_response_only(status)
         if label == b'coalesce-nostore':
             self.send_header('Cache-Control', 'no-store')
         media = {65008: 'text/plain', 65021: 'Application/DNS-Message ; fixture=ok'}
@@ -262,7 +264,9 @@ class CacheDoH(DoH):
         if label == b'old-date':
             self.send_header('Date', self.date_time_string(time.time()-60))
         self.send_header('Content-Type', 'application/dns-message')
-        if label in (b'aged', b'short-http', b'already-stale', b'soa-aged'):
+        if label == b'slow-aged':
+            time.sleep(1.1)
+        if label in (b'aged', b'slow-aged', b'short-http', b'already-stale', b'soa-aged'):
             self.send_header('Age', '31' if label == b'already-stale' else '7')
         controls = {b'short-http': 'public, max-age=8', b'nostore': 'public, no-store, max-age=30', b'soa-private': 'private',
                     b'nocache': 'no-cache', b'private': 'private, max-age=30'}
@@ -1303,6 +1307,15 @@ class Tests(unittest.TestCase):
                 reply = self.isolated_udp(url, *args, env=os.environ, packet=data)
                 self.assertEqual(struct.unpack_from('!I', reply, question_end(reply)+6)[0], 23)
                 self.assertTrue(reply.endswith(data[question_end(data):]))
+        old_date = q[:12] + b'\x08old-date' + q[16:]
+        for args in ((), ('--cache-entries', '1')):
+            with self.subTest(old_date=True, args=args):
+                reply = self.isolated_udp(url, *args, env=os.environ, packet=old_date)
+                self.assertEqual(struct.unpack_from('!I', reply, question_end(reply)+6)[0], 0)
+        slow = q[:12] + b'\x09slow-aged' + q[16:]
+        reply = self.isolated_udp(url, env=os.environ, packet=slow)
+        remaining = struct.unpack_from('!I', reply, question_end(reply)+6)[0]
+        self.assertIn(remaining, range(19, 23))  # Age 7 plus at least one second in transit.
 
     def test_answer_cache(self):
         upstream = HTTP(('127.0.0.1', 0), CacheDoH)
@@ -1486,7 +1499,7 @@ class Tests(unittest.TestCase):
                     data = self.rfile.read(int(self.headers['Content-Length']))
                     self.server.received.append(data)
                     reply = make_response(data)
-                    self.send_response(200)
+                    self.send_response_only(200)
                     self.send_header('Content-Type', 'application/dns-message')
                     self.send_header('Content-Length', str(len(reply)))
                     self.end_headers()

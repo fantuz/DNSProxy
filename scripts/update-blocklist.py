@@ -2,6 +2,7 @@
 """Download and validate a DNSProxy list, then atomically replace one local file."""
 import argparse
 import hashlib
+from http.client import HTTPException
 import os
 from pathlib import Path
 import ssl
@@ -56,6 +57,16 @@ def update(args):
                     raise ValueError('Expected a plain-text domain/hosts list')
                 if response.headers.get('Content-Encoding', 'identity').lower() != 'identity':
                     raise ValueError('Compressed responses are not accepted')
+                lengths = response.headers.get_all('Content-Length', [])
+                expected_size = None
+                if lengths:
+                    length = lengths[0].strip()
+                    if (len(lengths) != 1 or 'Transfer-Encoding' in response.headers
+                            or not length.isascii() or not length.isdecimal()):
+                        raise ValueError('Invalid or ambiguous Content-Length')
+                    expected_size = int(length)
+                    if expected_size > args.max_bytes:
+                        raise ValueError('Download exceeds the configured byte limit')
                 while True:
                     if time.monotonic() > deadline:
                         raise TimeoutError('Download exceeded its time budget')
@@ -67,6 +78,8 @@ def update(args):
                         raise ValueError('Download exceeds the configured byte limit')
                     digest.update(chunk)
                     output.write(chunk)
+                if expected_size is not None and size != expected_size:
+                    raise ValueError('Incomplete download: received byte count differs from Content-Length')
             if not size:
                 raise ValueError('Downloaded list is empty')
             if args.sha256 and digest.hexdigest() != args.sha256.lower():
@@ -130,7 +143,7 @@ def main():
         parser.error('--sha256 requires 64 hexadecimal characters')
     try:
         update(args)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, HTTPException, subprocess.SubprocessError) as error:
         parser.exit(1, f'Blocklist update failed: {error}\n')
 
 

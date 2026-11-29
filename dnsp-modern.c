@@ -880,7 +880,7 @@ static void age_ttl(unsigned char *field,uint64_t age) {
     field[0]=(unsigned char)(ttl>>24);field[1]=(unsigned char)(ttl>>16);
     field[2]=(unsigned char)(ttl>>8);field[3]=(unsigned char)ttl;
 }
-static void age_forwarded_ttls(Query *q,const DnsInfo *info,uint32_t age) {
+static void age_forwarded_ttls(Query *q,const DnsInfo *info,uint64_t age) {
     if(!age || info->message_signature) return;
     unsigned char *p=q->response;
     size_t pos=info->question_end;
@@ -905,7 +905,7 @@ static uint64_t doh_response_age_ms(const CacheHeaders *headers,double transfer_
 }
 static void cache_store(Query *q,const DnsInfo *info,uint64_t age_ms) {
     CacheTtls ttls;
-    if(!q->cache_slot || !cache_ttls(q,info,&ttls)) return;
+    if(q->upstream!=&primary || !q->cache_slot || !cache_ttls(q,info,&ttls)) return;
     if(ttls.negative) {
         unsigned char *field=q->response+ttls.offset[0];
         age_ttl(field,be32(field)-ttls.min_ttl);
@@ -938,7 +938,7 @@ static bool cache_reply(Query *q,const unsigned char *request) {
     memcpy(reply,entry->reply,entry->reply_len);
     memcpy(reply,request,2);
     uint64_t age_ms=entry->age_ms+(now-entry->received_ms);
-    for(size_t i=0;i<entry->ttls.count;i++) age_ttl(reply+entry->ttls.offset[i],(age_ms+999u)/1000u);
+    for(size_t i=0;i<entry->ttls.count;i++) age_ttl(reply+entry->ttls.offset[i],age_ms/1000u);
     reply_dns(q,reply,entry->reply_len,0,true);
     return true;
 }
@@ -1134,7 +1134,7 @@ static void move_query_owner(Query *to,const Query *from) {
     to->udp_local=from->udp_local;to->started_ms=from->started_ms;
     to->udp_waiter_count=from->udp_waiter_count;
     memcpy(to->udp_waiters,from->udp_waiters,sizeof(to->udp_waiters));
-    to->cache_slot=from->cache_slot;to->hedge_secondary=false;
+    to->hedge_secondary=false;
 }
 static void finish_hedge(Query *q,bool validated) {
     Query *peer=q->hedge_peer;
@@ -1330,7 +1330,7 @@ static void complete(Query *q,CURLcode code,bool deadline_expired) {
                       age_ms<(uint64_t)q->cache_headers.max_age*1000u;
         if(reusable) cache_store(q,&response,age_ms);
         else {retries=q->udp_waiter_count;q->udp_waiter_count=0;}
-        age_forwarded_ttls(q,&response,q->cache_headers.age);
+        age_forwarded_ttls(q,&response,age_ms/1000u);
         if(!q->client && q->resp_len>q->info.udp_limit) send_truncated(q,&response);
         else {
             unsigned rcode=q->response[3]&0x0f;

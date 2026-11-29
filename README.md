@@ -56,11 +56,11 @@ by the interface. Monitoring an existing service is read-only. Linux packages,
 bundled Windows desktop installers and a Homebrew-based Mac launcher provide
 the platform-specific distribution formats.
 
-Release **v4.12.1-modern** contains 22 deliverables plus `SHA256SUMS`. These include Linux
+Release **v4.12.2-modern** contains 22 deliverables plus `SHA256SUMS`. These include Linux
 daemon/GUI packages, Windows portable ZIPs, resolver/service and bundled desktop
 setup EXEs, matching desktop-runtime source ZIPs, and native macOS archives with
 the Finder app for the Homebrew-based GUI. Each build records its source revision in
-addition to the version number. See the [4.12.1 release notes](docs/releases/4.12.1.md).
+addition to the version number. See the [4.12.2 release notes](docs/releases/4.12.2.md).
 
 [Windows setup guide](docs/WINDOWS.md)
 · [macOS setup guide](docs/MACOS.md)
@@ -411,9 +411,10 @@ flowchart LR
 The client-to-proxy DNS leg is not encrypted merely because the upstream DoH
 connection is encrypted. Do not bind the proxy to an untrusted interface.
 
-Forwarded unsigned DNS replies have their record TTLs reduced by the DoH
-`Age` header, including when the answer cache is disabled. OPT fields and
-message signatures are preserved.
+DNSProxy reduces record TTLs in unsigned replies by the greater of the age
+implied by the HTTP `Date` and the HTTP `Age` plus upstream transfer time.
+This applies from the first reply, even with the answer cache disabled.
+TTL adjustments use whole elapsed seconds and preserve EDNS OPT fields.
 
 ## Optional domain filtering
 
@@ -632,6 +633,8 @@ before supplying a replacement. See
 
 ## Packages and releases
 
+The [4.12.2 release notes](docs/releases/4.12.2.md) cover primary and backup
+cache isolation, DNS reply freshness and interrupted blocklist downloads.
 The [4.12.1 release notes](docs/releases/4.12.1.md) cover lower desktop CPU
 use when polling resolver logs and how Windows builds refresh bundled libcurl.
 The [4.12.0 release notes](docs/releases/4.12.0.md) cover the macOS Finder app,
