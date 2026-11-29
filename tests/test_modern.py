@@ -1806,9 +1806,9 @@ class FailoverTests(unittest.TestCase):
 
     def test_wildcard_udp_coalesces_across_destinations_and_keeps_reply_sources(self):
         for mode, requests in (('answer', 1), ('nostore', 2)):
-            with self.subTest(backup=mode), self.endpoint('stall') as primary, self.endpoint(mode) as backup:
+            with self.subTest(backup=mode), self.endpoint('wait_partial') as primary, self.endpoint(mode) as backup:
                 with self.proxy(self.url(primary), self.url(backup), '-l', '0.0.0.0',
-                                connect_ms=1500, total_ms=3000) as (port, metrics), \
+                                connect_ms=1500, total_ms=10000) as (port, metrics), \
                      socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock, ExitStack() as clients:
                     first, second = ('127.0.0.1', port), (SECOND_ADDRESS, port)
                     sock.bind(('127.0.0.1', 0))
@@ -1823,6 +1823,20 @@ class FailoverTests(unittest.TestCase):
                     self.assertTrue(primary.started.wait(3))
                     other.sendto(QUERY, second)
                     other.sendto(QUERY, second)  # Retransmission to the same local IP.
+                    # Trigger failover only after both datagrams have joined.
+                    # Expiring the primary consumes the reply budget on busy
+                    # ARM64 runners; deadline behavior has its own test above.
+                    joined = 'dnsp_udp_queries_coalesced_total'
+                    try:
+                        deadline = time.monotonic() + 3
+                        while time.monotonic() < deadline:
+                            if Tests.metric(Tests.metrics(self, metrics), joined) == 2:
+                                break
+                            time.sleep(.01)
+                        else:
+                            self.fail('wildcard UDP queries did not coalesce before failover')
+                    finally:
+                        primary.release.set()
                     sources = []
                     for _ in range(2):
                         ready, _, _ = select(receivers, [], [], 4)
@@ -1835,7 +1849,7 @@ class FailoverTests(unittest.TestCase):
                     self.assertFalse(select(receivers, [], [], .1)[0], 'unexpected duplicate reply')
                     self.assertEqual(primary.received, [QUERY])
                     self.assertEqual(backup.received, [QUERY] * requests)
-                    self.assertEqual(Tests.metric(Tests.metrics(self, metrics), 'dnsp_udp_queries_coalesced_total'), 2)
+                    self.assertEqual(Tests.metric(Tests.metrics(self, metrics), joined), 2)
 
     def test_tcp_disconnect_cancels_backup_transfer(self):
         with self.endpoint('partial') as primary, self.endpoint('stall') as backup:
