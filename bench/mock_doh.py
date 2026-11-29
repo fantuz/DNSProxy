@@ -187,6 +187,7 @@ def start_http1(host, port, cert, key, app):
 
     server = Http1Server((host, port), Handler)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(str(cert), str(key))
     context.set_alpn_protocols(['http/1.1'])
     server.socket = context.wrap_socket(server.socket, server_side=True)

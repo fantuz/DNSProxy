@@ -148,6 +148,7 @@ class WindowsTests(unittest.TestCase):
                 '-out', str(cert), '-keyout', str(key),
             ], check=True, capture_output=True, timeout=10)
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
             context.load_cert_chain(cert, key)
             with HTTP(('127.0.0.1', 0), WindowsDoH) as server:
                 server.socket = context.wrap_socket(server.socket, server_side=True)

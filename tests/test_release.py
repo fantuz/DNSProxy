@@ -464,6 +464,20 @@ esac
         self.assertIsNone(self.ref(self.stage))
         self.assertIsNone(self.ref(self.tag))
 
+    def test_retry_requires_exact_staged_version_file(self):
+        version = self.repo / "VERSION"
+        for data, mode in ((b"0.3.8\n\n", 0o644), (b"0.3.8\n", 0o755)):
+            with self.subTest(data=data, mode=mode):
+                version.write_bytes(data)
+                version.chmod(mode)
+                self.git("commit", "-qm", "Stage a noncanonical version file", "--", "VERSION")
+                staged = self.git("rev-parse", "HEAD")
+                self.git("push", "-q", "origin", f"{staged}:{self.stage}")
+                self.git("checkout", "-q", "--detach", self.base)
+                self.assertEqual(self.script("prepare-release.sh", succeeds=False), {})
+                self.assertEqual(self.ref(self.stage), staged)
+                self.git("push", "-q", "origin", f":{self.stage}")
+
     def test_existing_release_modes(self):
         snapshot = self.script("ci-release-plan.sh", REQUESTED_RELEASE_VERSION="", PUBLISH_REQUESTED="false")
         self.assertEqual((snapshot["mode"], snapshot["version"]), ("snapshot", "0.3.6~pre42.ci"))

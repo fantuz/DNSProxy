@@ -4,6 +4,7 @@ from contextlib import ExitStack, contextmanager
 import atexit
 import http.client
 import http.server
+import ipaddress
 import os
 import random
 import shutil
@@ -1485,6 +1486,7 @@ class Tests(unittest.TestCase):
                             '-out', cert, '-keyout', key], check=True, timeout=10,
                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
             context.load_cert_chain(cert, key)
             class TLSDoH(DoH):
                 protocol_version = 'HTTP/1.0'  # close the fixture after each reply
@@ -1788,7 +1790,6 @@ class FailoverTests(unittest.TestCase):
             with self.proxy(self.url(primary), self.url(backup), '-l', '0.0.0.0',
                             '--cache-entries', '16') as (port, metrics), \
                  socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-                sock.bind(('0.0.0.0' if os.name == 'nt' else '127.0.0.1', 0))
                 sock.settimeout(3)
                 target = (SECOND_ADDRESS, port)
                 sock.connect(target)
@@ -1808,24 +1809,30 @@ class FailoverTests(unittest.TestCase):
             with self.subTest(backup=mode), self.endpoint('stall') as primary, self.endpoint(mode) as backup:
                 with self.proxy(self.url(primary), self.url(backup), '-l', '0.0.0.0',
                                 connect_ms=1500, total_ms=3000) as (port, metrics), \
-                     socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-                    sock.bind(('0.0.0.0' if os.name == 'nt' else '127.0.0.1', 0))
-                    sock.settimeout(4)
+                     socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock, ExitStack() as clients:
                     first, second = ('127.0.0.1', port), (SECOND_ADDRESS, port)
+                    sock.bind(('127.0.0.1', 0))
+                    other = sock
+                    if not ipaddress.IPv4Address(SECOND_ADDRESS).is_loopback:
+                        # Windows CI supplies an assigned adapter address as the second destination.
+                        other = clients.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+                        other.bind((SECOND_ADDRESS, 0))
+                        other.connect(second)
+                    receivers = [sock] if other is sock else [sock, other]
                     sock.sendto(QUERY, first)
                     self.assertTrue(primary.started.wait(3))
-                    sock.sendto(QUERY, second)
-                    sock.sendto(QUERY, second)  # Retransmission to the same local IP.
+                    other.sendto(QUERY, second)
+                    other.sendto(QUERY, second)  # Retransmission to the same local IP.
                     sources = []
                     for _ in range(2):
-                        reply, peer = sock.recvfrom(4096)
+                        ready, _, _ = select(receivers, [], [], 4)
+                        self.assertTrue(ready, 'missing coalesced UDP reply')
+                        reply, peer = ready[0].recvfrom(4096)
                         self.assertEqual(reply[:2], QUERY[:2])
                         self.assertEqual(reply[3] & 15, 0)
                         sources.append(peer)
                     self.assertCountEqual(sources, [first, second])
-                    sock.settimeout(.1)
-                    with self.assertRaises(socket.timeout):
-                        sock.recv(4096)
+                    self.assertFalse(select(receivers, [], [], .1)[0], 'unexpected duplicate reply')
                     self.assertEqual(primary.received, [QUERY])
                     self.assertEqual(backup.received, [QUERY] * requests)
                     self.assertEqual(Tests.metric(Tests.metrics(self, metrics), 'dnsp_udp_queries_coalesced_total'), 2)
@@ -1861,6 +1868,7 @@ class FailoverTests(unittest.TestCase):
                             '-out', cert, '-keyout', key], check=True, timeout=10,
                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
             tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls.minimum_version = ssl.TLSVersion.TLSv1_2
             tls.load_cert_chain(cert, key)
             # Delay accept before the server-side TLS handshake.
             with self.endpoint('partial') as plain, self.endpoint(tls=tls, accept_delay=.35) as secure:

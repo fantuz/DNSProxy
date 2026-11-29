@@ -130,6 +130,7 @@ class HedgingTests(unittest.TestCase):
                             '-out', str(cert), '-keyout', str(key)], check=True, timeout=10,
                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
             tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls.minimum_version = ssl.TLSVersion.TLSv1_2
             tls.load_cert_chain(cert, key)
             with self.endpoint('stall', tls=tls) as primary, self.endpoint('stall') as backup:
                 with self.proxy(f'https://localhost:{primary.server_port}/dns-query', self.url(backup),
