@@ -53,6 +53,11 @@ Suffixes match complete labels: `.ads.example` cannot match `notads.example`.
 
 DNS labels are parsed as length-delimited wire data. An embedded dot or NUL in
 a label cannot turn a binary DNS name into a different dotted list entry.
+Labels outside the list-file alphabet do not disable subtree matching for a
+parent suffix: `.tracking.example` also denies a binary-label descendant of
+`tracking.example`. Subtree allow rules follow the same wire-label boundaries
+and retain precedence over matching deny rules. Exact rules still require the
+complete name to match.
 
 ## Replies and protocol behaviour
 
@@ -169,13 +174,23 @@ sudo dnsp-update-blocklist https://provider.example/domains.txt /etc/dnsp-modern
 # Optional independently obtained digest: --sha256 HEX_DIGEST
 ```
 
+Without `--binary`, the Linux helper uses `/usr/bin/dnsp-modern`. The macOS and
+Windows helpers use the absolute path of `dnsp-modern` or `dnsp-modern.exe`
+beside the helper itself. There is no current-directory or `PATH` search for
+the default validator. For a source build or a custom installation, pass
+`--binary /absolute/path/to/dnsp-modern` (or the corresponding Windows EXE).
+Run a privileged update only with a helper and resolver stored in a directory
+controlled by the administrator.
+
 The destination directory must already exist. Downloads use verified HTTPS,
 reject insecure redirects/credentials/HTML/compression, have socket and elapsed
-read time limits and a 64 MiB ceiling. If the server declares a
-`Content-Length`, the download must match it before validation. For feeds
-without a declared length, an independently obtained `--sha256` digest
-can verify that the complete expected file arrived. The candidate is validated using the
-actual resolver executable before a same-directory atomic replacement. The
+read time limits and a 64 MiB ceiling. The final response must be `200 OK` and
+must not contain `Content-Range`; partial responses are rejected before
+validation or replacement. If the server declares a `Content-Length`, the
+download must match it before validation. An independently obtained `--sha256`
+digest verifies the expected content, including feeds without a declared
+length. The candidate is validated using the actual resolver executable
+before a same-directory atomic replacement. The
 helper rejects symlink outputs, preserves existing POSIX owner/mode, flushes
 the file and POSIX directory, and retains the previous file on download or
 validation failure. Validation covers the downloaded file; the daemon then

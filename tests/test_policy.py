@@ -19,8 +19,12 @@ from host_capabilities import require_ipv6_loopback
 
 
 def wire_name(name):
-    labels = name.rstrip('.').split('.') if name else []
-    return b''.join(bytes([len(part)]) + part.encode('ascii') for part in labels) + b'\0'
+    # A sequence of raw labels exercises DNS names outside the list-file alphabet.
+    if isinstance(name, str):
+        labels = [part.encode('ascii') for part in name.rstrip('.').split('.')] if name else []
+    else:
+        labels = name
+    return b''.join(bytes([len(part)]) + part for part in labels) + b'\0'
 
 
 def question(name='ads.example', typ=1, *, edns=True, ident=0x1234, flags=0x0100, klass=1):
@@ -270,6 +274,67 @@ class PolicyTests(unittest.TestCase):
                 packet = struct.pack('!6H', 42, 0x100, 1, 0, 0, 0) + bytes([len(label)]) + label + b'\0\0\1\0\1'
                 self.assertEqual(exchange(port, packet)[3] & 15, 0)
             self.assertEqual(len(upstream.received), 3)
+
+    def test_subtree_rules_cover_arbitrary_descendant_label_bytes(self):
+        with self.proxy() as (port, metric, upstream, _):
+            count = 0
+            for tcp in (False, True):
+                for value in range(256):
+                    label = b'a' + bytes([value]) + b'z'
+                    for suffix in (b'BlOcKeD', b'ChIlDrEn'):
+                        with self.subTest(tcp=tcp, value=value, suffix=suffix):
+                            packet = question((b'prefix', label, b'child', suffix, b'ExAmPlE'),
+                                              ident=count)
+                            self.assert_blocked(exchange(port, packet, tcp=tcp), packet)
+                            count += 1
+            self.assertEqual(upstream.received, [])
+            self.assertEqual(self.stats(metric)['dnsp_blocked_queries_total'], count)
+
+    def test_binary_descendants_preserve_allowlist_precedence_and_label_boundaries(self):
+        self.allow.write_text('safe.blocked.example\n.tree.blocked.example\n*.children.blocked.example\n')
+        blocked = [
+            (b'\xff', b'safe', b'blocked', b'example'),  # An exact allow rule is not inherited.
+            (b'children', b'blocked', b'example'),      # A children-only allow rule excludes its apex.
+            (b'safe\0', b'blocked', b'example'),       # NUL cannot terminate an allowlist name.
+            (b'x.tree', b'blocked', b'example'),      # A dot inside a label cannot create an allow suffix.
+            (b'x', b'tree\0ignored', b'blocked', b'example'),
+        ]
+        allowed = [
+            (b'safe', b'blocked', b'example'),
+            (b'\xff', b'tree', b'blocked', b'example'),
+            (b'prefix', b'a\0b', b'children', b'blocked', b'example'),
+            (b'child', b'blocked.example'),          # The denied suffix must have real label boundaries.
+            (b'child', b'blocked\0', b'example'),
+            (b'child', b'blocked', b'example\xff'),
+            (b'\xff', b'ads', b'example'),           # An exact deny rule is not inherited either.
+        ]
+        with self.proxy() as (port, _, upstream, _):
+            for labels in blocked:
+                with self.subTest(blocked=labels):
+                    packet = question(labels)
+                    self.assert_blocked(exchange(port, packet), packet)
+            for labels in allowed:
+                with self.subTest(allowed=labels):
+                    self.assertEqual(exchange(port, question(labels))[3] & 15, 0)
+            self.assertEqual(len(upstream.received), len(allowed))
+
+    def test_reachable_alias_binary_descendants_obey_subtree_rules(self):
+        target = wire_name((b'a\0.\xff', b'blocked', b'example'))
+        cases = [
+            ('ok.example', 1, record('ok.example', 5, target)),
+            ('ok.example', 1, record('example', 39, target)),
+            ('ok.example', 64, record('ok.example', 64, b'\0\0' + target)),
+            ('ok.example', 65, record('ok.example', 65, b'\0\1' + target)),
+            # DNAME also preserves binary labels from the original query.
+            ((b'a\0.\xff', b'example'), 1, record('example', 39, wire_name('blocked.example'))),
+        ]
+        with self.proxy() as (port, metric, upstream, _):
+            for name, typ, alias in cases:
+                with self.subTest(name=name, typ=typ, alias=alias):
+                    upstream.answer = lambda packet, row=alias: response(packet, [row])
+                    packet = question(name, typ)
+                    self.assert_blocked(exchange(port, packet), packet)
+            self.assertEqual(self.stats(metric)['dnsp_blocked_aliases_total'], len(cases))
 
     def test_reachable_cname_dname_and_svcb_targets(self):
         with self.proxy() as (port, metric, upstream, _):

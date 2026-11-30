@@ -264,7 +264,7 @@ static bool policy_match(const PolicyIndex *index,const char *name) {
     return false;
 }
 static bool policy_blocked(const Policy *policy,const unsigned char *wire,size_t length) {
-    if(!policy || !policy->deny.count || !length) return false;
+    if(!policy || !policy->deny.count || !length || length>255) return false;
     char name[256];size_t pos=0,used=0;
     while(pos<length) {
         size_t n=wire[pos++];
@@ -277,8 +277,12 @@ static bool policy_blocked(const Policy *policy,const unsigned char *wire,size_t
         if(used) name[used++]='.';
         for(size_t i=0;i<n;i++) {
             unsigned char c=wire[pos++];
+            /* This marker is excluded by policy_normalize, so the label cannot
+             * match a list entry. Dots are emitted only at wire-label boundaries:
+             * binary descendants still match a supported parent suffix, without
+             * embedded dots/NULs manufacturing an exact name or allow exception. */
             if(!((c>='a' && c<='z') || (c>='A' && c<='Z') ||
-                 (c>='0' && c<='9') || c=='-' || c=='_')) return false;
+                 (c>='0' && c<='9') || c=='-' || c=='_')) c=1;
             name[used++]=(char)((c>='A' && c<='Z')?c+('a'-'A'):c);
         }
     }
