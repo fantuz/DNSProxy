@@ -1,6 +1,9 @@
 """Real loopback HTTPS downloads; failed updates leave the installed file intact."""
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import importlib.util
+import io
 import os
 from pathlib import Path
 import ssl
@@ -10,10 +13,14 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from test_modern import BINARY, OPENSSL
 
 BASE = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location('blocklist_updater', BASE/'scripts/update-blocklist.py')
+UPDATER = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(UPDATER)
 
 
 class Feed(BaseHTTPRequestHandler):
@@ -24,8 +31,10 @@ class Feed(BaseHTTPRequestHandler):
             self.end_headers()
             return
         body = self.server.body
-        self.send_response(200)
+        self.send_response(self.server.status)
         self.send_header('Content-Type', self.server.media)
+        if self.server.content_range is not None:
+            self.send_header('cOnTeNt-RaNgE', self.server.content_range)
         if self.path == '/chunked':
             self.send_header('Transfer-Encoding', 'chunked')
             body = f'{len(body):x}\r\n'.encode() + body + b'\r\n0\r\n\r\n'
@@ -74,12 +83,25 @@ class UpdaterTests(unittest.TestCase):
         self.target.write_text('original.example\n')
         self.server.body, self.server.media = b'0.0.0.0 ads.example\n', 'text/plain'
         self.server.redirect = self.url + '/list'
+        self.server.status, self.server.content_range = 200, None
 
-    def run_update(self, *flags, url=None, output=None):
-        return subprocess.run([sys.executable, str(BASE/'scripts/update-blocklist.py'),
-                               url or self.url + '/list', str(output or self.target),
-                               '--binary', str(BINARY), '--ca-file', str(self.cert), *flags],
-                              text=True, capture_output=True, timeout=15)
+    def run_update(self, *flags, url=None, output=None, binary=BINARY, in_process=False):
+        command = [str(BASE/'scripts/update-blocklist.py'),
+                   url or self.url + '/list', str(output or self.target),
+                   '--ca-file', str(self.cert), *flags]
+        if binary is not None:
+            command += ['--binary', str(binary)]
+        if not in_process:
+            return subprocess.run([sys.executable, *command],
+                                  text=True, capture_output=True, timeout=15)
+        stdout, stderr = io.StringIO(), io.StringIO()
+        code = 0
+        with patch.object(sys, 'argv', command), redirect_stdout(stdout), redirect_stderr(stderr):
+            try:
+                UPDATER.main()
+            except SystemExit as error:
+                code = error.code
+        return subprocess.CompletedProcess(command, code, stdout.getvalue(), stderr.getvalue())
 
     def assert_unchanged(self, result):
         self.assertNotEqual(result.returncode, 0, result.stdout)
@@ -113,6 +135,72 @@ class UpdaterTests(unittest.TestCase):
         result = self.run_update(url=self.url + '/interrupted')
         self.assert_unchanged(result)
         self.assertIn('Incomplete download', result.stderr)
+
+    def test_partial_or_non_200_responses_never_reach_validation(self):
+        self.server.body = b'first.example\n'
+        content_range = f'bytes 0-{len(self.server.body) - 1}/100'
+        for status, header in ((206, content_range), (206, None), (200, content_range),
+                               (200, ''), (201, None), (203, None)):
+            for path in ('/list', '/redirect'):
+                with self.subTest(status=status, content_range=header, path=path):
+                    self.target.write_text('original.example\n')
+                    self.server.status, self.server.content_range = status, header
+                    outcome = subprocess.CompletedProcess([], 0, 'blocklist_entries=1 ', '')
+                    with patch.object(UPDATER.subprocess, 'run', return_value=outcome) as validator:
+                        result = self.run_update(url=self.url + path, in_process=True)
+                    self.assert_unchanged(result)
+                    validator.assert_not_called()
+                    self.assertIn('200 OK' if status != 200 else 'Content-Range', result.stderr)
+
+    def test_default_validator_ignores_working_directory_and_path(self):
+        with tempfile.TemporaryDirectory(dir=self.root) as directory:
+            working = Path(directory).resolve()
+            (working/'dnsp-modern').touch()
+            (working/'dnsp-modern.exe').touch()
+            trusted = (self.root/'trusted-bundle').resolve()
+            original_directory = Path.cwd()
+            try:
+                os.chdir(working)
+                with patch.dict(os.environ, {'PATH': str(working)}), \
+                        patch.object(UPDATER, '__file__', str(trusted/'update-blocklist.py')):
+                    for platform, expected in (('linux', Path('/usr/bin/dnsp-modern')),
+                                               ('darwin', trusted/'dnsp-modern'),
+                                               ('win32', trusted/'dnsp-modern.exe')):
+                        for missing in (False, True):
+                            with self.subTest(platform=platform, missing=missing):
+                                self.target.write_text('original.example\n')
+                                outcome = subprocess.CompletedProcess([], 0, 'blocklist_entries=1 ', '')
+                                with patch.object(sys, 'platform', platform), \
+                                        patch.object(UPDATER.subprocess, 'run', return_value=outcome,
+                                                     side_effect=FileNotFoundError('missing resolver')
+                                                     if missing else None) as validator:
+                                    result = self.run_update(binary=None, in_process=True)
+                                validator.assert_called_once()
+                                self.assertEqual(validator.call_args.args[0][0], str(expected))
+                                if missing:
+                                    self.assert_unchanged(result)
+                                else:
+                                    self.assertEqual(result.returncode, 0, result.stderr)
+                                    self.assertEqual(self.target.read_bytes(), self.server.body)
+            finally:
+                os.chdir(original_directory)
+
+    def test_explicit_relative_validator_is_resolved(self):
+        with tempfile.TemporaryDirectory(dir=self.root) as directory:
+            working = Path(directory).resolve()
+            selected = working/'custom-resolver'
+            selected.touch()
+            original_directory = Path.cwd()
+            try:
+                os.chdir(working)
+                outcome = subprocess.CompletedProcess([], 0, 'blocklist_entries=1 ', '')
+                with patch.object(UPDATER.subprocess, 'run', return_value=outcome) as validator:
+                    result = self.run_update(binary=Path('custom-resolver'), in_process=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                validator.assert_called_once()
+                self.assertEqual(validator.call_args.args[0][0], str(selected))
+            finally:
+                os.chdir(original_directory)
 
     def test_complete_downloads_without_content_length(self):
         for path in ('/chunked', '/without-length'):

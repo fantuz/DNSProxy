@@ -8,6 +8,7 @@ from pathlib import Path
 import ssl
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from urllib.parse import urlsplit
@@ -34,6 +35,16 @@ class SecureRedirect(HTTPRedirectHandler):
         return super().redirect_request(request, response, code, message, headers, newurl)
 
 
+def default_binary():
+    # Linux packages install the resolver separately from this /usr/sbin helper.
+    # Desktop bundles keep both files together. Never search the working
+    # directory or PATH for an implicitly selected validator.
+    if sys.platform in ('darwin', 'win32'):
+        name = 'dnsp-modern.exe' if sys.platform == 'win32' else 'dnsp-modern'
+        return Path(__file__).resolve().with_name(name)
+    return Path('/usr/bin/dnsp-modern')
+
+
 def update(args):
     https_url(args.url)
     target = args.output.absolute()
@@ -52,6 +63,10 @@ def update(args):
             deadline = time.monotonic() + 60
             with opener.open(request, timeout=15) as response:
                 https_url(response.geturl())
+                if response.status != 200:
+                    raise ValueError(f'Expected a complete HTTP 200 OK response (received {response.status})')
+                if 'Content-Range' in response.headers:
+                    raise ValueError('Content-Range responses are not accepted')
                 media = response.headers.get('Content-Type', '').split(';', 1)[0].strip().lower()
                 if media not in ('text/plain', 'application/octet-stream', 'text/x-hosts'):
                     raise ValueError('Expected a plain-text domain/hosts list')
@@ -130,7 +145,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('url')
     parser.add_argument('output', type=Path)
-    parser.add_argument('--binary', type=Path, default=Path('dnsp-modern'))
+    parser.add_argument('--binary', type=Path, default=default_binary(),
+                        help='Resolver used to validate the feed (default: %(default)s)')
     parser.add_argument('--ca-file', help='Optional PEM CA bundle for the HTTPS feed')
     parser.add_argument('--sha256', help='Expected SHA256 digest, obtained separately')
     parser.add_argument('--max-bytes', type=int, default=64 * 1024 * 1024)
