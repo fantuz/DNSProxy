@@ -29,7 +29,8 @@ enum { DNS_HEADER=12, UDP_RX_MAX=65527, UDP_REPLY_MAX=4096, UDP_REPLY_DEFAULT=12
        TCP_IO_MS=15000, METRICS_IDLE_MS=3000, DOH_CONNECT_MS=1500, DOH_TIMEOUT_MS=3000,
        MIN_TIMEOUT_MS=100, MAX_DOH_TIMEOUT_MS=60000, MAX_TCP_TIMEOUT_MS=600000,
        DNS_OPT_SIZE=11, CACHE_MAX_ENTRIES=1024, CACHE_MAX_QUERY=DNS_HEADER+255+4+DNS_OPT_SIZE,
-       CACHE_MAX_REPLY=4096, CACHE_MAX_ANSWERS=128, CACHE_MAX_TTL=3600 };
+       CACHE_MAX_REPLY=4096, CACHE_MAX_ANSWERS=128, CACHE_MAX_TTL=3600,
+       CACHE_WAYS=2, CACHE_MAX_KEY=3+255 };
 enum { MAX_IDLE_EASIES=16, MAX_PARALLEL_BACKUPS=16 };
 /* Queries a TCP connection may have outstanding (dispatched upstream or with
  * the reply not yet written). Beyond that, frames wait in the kernel buffer. */
@@ -236,11 +237,17 @@ typedef struct {
     uint32_t min_ttl;
     bool negative;
 } CacheTtls;
+/* Canonical question: flags, QTYPE and the lowercased QNAME. */
+typedef struct {
+    size_t len;
+    uint32_t hash;
+    unsigned char bytes[CACHE_MAX_KEY];
+} CacheKey;
 typedef struct {
     size_t key_len,reply_len;
-    uint64_t received_ms,age_ms,expires_ms;
+    uint64_t received_ms,age_ms,expires_ms,used_ms;
     CacheTtls ttls;
-    unsigned char key[CACHE_MAX_QUERY-2],reply[CACHE_MAX_REPLY];
+    unsigned char key[CACHE_MAX_KEY],reply[CACHE_MAX_REPLY];
 } CacheEntry;
 typedef struct {
     uint32_t age,max_age;
@@ -290,7 +297,7 @@ struct Query {
     bool shareable_udp,added_padding,retried_stale;
     size_t udp_waiter_count;
     UdpWaiter udp_waiters[MAX_UDP_WAITERS];
-    CacheEntry *cache_slot;
+    CacheKey cache_key; /* len==0: not cacheable */
     CacheHeaders cache_headers;
     Query *next;
 };
@@ -751,7 +758,10 @@ static bool dns_content_type(const char *type) {
     return *type==0 || *type==';';
 }
 
-/* Exact wire keys retain flags, case and EDNS size. Only the ID is omitted. */
+/* Cache keys are canonical, not wire-exact: the ID, QNAME case and the EDNS UDP
+ * payload size are ignored, since none of them changes the upstream answer. The
+ * AD flag and the presence of an OPT record stay in the key because both are
+ * reflected in the reply. */
 static bool cache_empty_opt(const unsigned char *p,size_t n) {
     return n==DNS_OPT_SIZE && p[0]==0 && be16(p+1)==41 && be32(p+5)==0 && be16(p+9)==0;
 }
@@ -760,14 +770,55 @@ static bool binding_type(uint16_t type) { return type==64 || type==65; }
 static bool plain_query(const unsigned char *p,const DnsInfo *info) {
     return be16(p+4)==1 && info->qclass==1 && p[2]==1 && !(p[3]&~0x20);
 }
-static CacheEntry *cache_slot_for(const unsigned char *p,size_t n,const DnsInfo *info) {
+static bool cache_key_for(const unsigned char *p,size_t n,const DnsInfo *info,CacheKey *key) {
+    key->len=0;
     if(!cache_entries || n>CACHE_MAX_QUERY || !plain_query(p,info) ||
-       !(address_type(info->qtype) || binding_type(info->qtype))) return NULL;
+       !(address_type(info->qtype) || binding_type(info->qtype))) return false;
     uint16_t additional=be16(p+10);
-    if(additional && (additional!=1 || !cache_empty_opt(p+info->question_end,n-info->question_end))) return NULL;
+    if(additional && (additional!=1 || !cache_empty_opt(p+info->question_end,n-info->question_end))) return false;
+    unsigned char *k=key->bytes;
+    k[0]=(unsigned char)(((p[3]&0x20)?1:0)|(additional?2:0));
+    k[1]=(unsigned char)(info->qtype>>8);k[2]=(unsigned char)info->qtype;
+    memcpy(k+3,info->qname,info->qname_len); /* already lowercased by dns_name() */
+    key->len=3+info->qname_len;
     uint32_t hash=2166136261u;
-    for(size_t i=2;i<n;i++) hash=(hash^p[i])*16777619u;
-    return &answer_cache[hash%cache_entries];
+    for(size_t i=0;i<key->len;i++) hash=(hash^k[i])*16777619u;
+    key->hash=hash;
+    return true;
+}
+static bool cache_entry_live(const CacheEntry *entry,uint64_t now) {
+    return entry->key_len && now>=entry->received_ms && now<entry->expires_ms;
+}
+/* A key maps to one set of CACHE_WAYS adjacent entries. */
+static CacheEntry *cache_set_for(const CacheKey *key,size_t *ways) {
+    size_t sets=(cache_entries+CACHE_WAYS-1)/CACHE_WAYS;
+    size_t first=(size_t)(key->hash%sets)*CACHE_WAYS;
+    *ways=cache_entries-first<CACHE_WAYS?cache_entries-first:CACHE_WAYS;
+    return &answer_cache[first];
+}
+static bool cache_entry_matches(const CacheEntry *entry,const CacheKey *key) {
+    return entry->key_len==key->len && memcmp(entry->key,key->bytes,key->len)==0;
+}
+static CacheEntry *cache_find(const CacheKey *key,uint64_t now) {
+    size_t ways;
+    CacheEntry *set=cache_set_for(key,&ways);
+    for(size_t i=0;i<ways;i++)
+        if(cache_entry_live(&set[i],now) && cache_entry_matches(&set[i],key)) return &set[i];
+    return NULL;
+}
+/* Reuse the way holding this key, else a free or expired way, else evict the
+ * least recently used one. */
+static CacheEntry *cache_victim(const CacheKey *key,uint64_t now) {
+    size_t ways;
+    CacheEntry *set=cache_set_for(key,&ways),*victim=NULL;
+    for(size_t i=0;i<ways;i++) {
+        CacheEntry *entry=&set[i];
+        if(entry->key_len && cache_entry_matches(entry,key)) return entry;
+        if(!victim) {victim=entry;continue;}
+        if(!cache_entry_live(victim,now)) continue; /* a free way is already chosen */
+        if(!cache_entry_live(entry,now) || entry->used_ms<victim->used_ms) victim=entry;
+    }
+    return victim;
 }
 static bool span_is(const char *p,size_t n,const char *literal) {
     return n==strlen(literal) && strncasecmp(p,literal,n)==0;
@@ -941,7 +992,7 @@ static uint64_t doh_response_age_ms(const CacheHeaders *headers,double transfer_
 }
 static void cache_store(Query *q,const DnsInfo *info,uint64_t age_ms) {
     CacheTtls ttls;
-    if(q->upstream!=&primary || !q->cache_slot || !cache_ttls(q,info,&ttls)) return;
+    if(q->upstream!=&primary || !q->cache_key.len || !cache_ttls(q,info,&ttls)) return;
     if(ttls.negative) {
         unsigned char *field=q->response+ttls.offset[0];
         age_ttl(field,be32(field)-ttls.min_ttl);
@@ -952,27 +1003,31 @@ static void cache_store(Query *q,const DnsInfo *info,uint64_t age_ms) {
     uint64_t lifetime=(uint64_t)limit*1000u;
     uint64_t now=dnsp_clock_ms(true);
     if(now && age_ms<lifetime) {
-        CacheEntry *entry=q->cache_slot;
-        entry->key_len=q->req_len-2;
+        CacheEntry *entry=cache_victim(&q->cache_key,now);
+        if(!entry) return;
+        entry->key_len=q->cache_key.len;
         entry->reply_len=q->resp_len;
         entry->ttls=ttls;
-        entry->received_ms=now;
+        entry->received_ms=entry->used_ms=now;
         entry->age_ms=age_ms;
         entry->expires_ms=now+lifetime-age_ms;
-        memcpy(entry->key,q->request+2,entry->key_len);
+        memcpy(entry->key,q->cache_key.bytes,entry->key_len);
         memcpy(entry->reply,q->response,q->resp_len);
     }
 }
 static bool cache_reply(Query *q,const unsigned char *request) {
-    const CacheEntry *entry=q->cache_slot;
-    if(!entry || entry->key_len!=q->req_len-2 ||
-       memcmp(entry->key,request+2,entry->key_len)!=0 ||
-       (!q->client && entry->reply_len>q->info.udp_limit)) return false;
+    if(!q->cache_key.len) return false;
     uint64_t now=dnsp_clock_ms(true);
-    if(now<entry->received_ms || now>=entry->expires_ms) return false;
+    CacheEntry *entry=cache_find(&q->cache_key,now);
+    if(!entry || (!q->client && entry->reply_len>q->info.udp_limit) ||
+       entry->reply_len<DNS_HEADER+q->info.qname_len+4) return false;
+    entry->used_ms=now;
     unsigned char reply[CACHE_MAX_REPLY];
     memcpy(reply,entry->reply,entry->reply_len);
     memcpy(reply,request,2);
+    /* The key ignores QNAME case. The stored question is uncompressed at the
+     * same length, so restore this caller's spelling for 0x20 validation. */
+    memcpy(reply+DNS_HEADER,request+DNS_HEADER,q->info.qname_len);
     uint64_t age_ms=entry->age_ms+(now-entry->received_ms);
     for(size_t i=0;i<entry->ttls.count;i++) age_ttl(reply+entry->ttls.offset[i],age_ms/1000u);
     reply_dns(q,reply,entry->reply_len,0,true);
@@ -1216,7 +1271,7 @@ static void hedge_tick(uint64_t now) {
         if(!other) {metrics.hedges_suppressed++;continue;}
         *other=*q;
         other->request=NULL;other->response=NULL;other->easy=NULL;
-        other->resp_len=other->resp_cap=0;other->cache_slot=NULL;
+        other->resp_len=other->resp_cap=0;other->cache_key.len=0;
         other->upstream=&backup;other->shareable_udp=false;other->udp_waiter_count=0;
         other->hedge_peer=NULL;other->hedge_secondary=true;other->retried_stale=false;
         size_t bytes=q->req_len+q->padded_len;
@@ -1283,7 +1338,7 @@ static bool retry_on_backup(Query *q,CURLcode code,long status,long proxy_status
     q->response=NULL;q->resp_len=q->resp_cap=0;
     q->upstream=&backup;
     q->hedge_at_ms=0;
-    q->cache_slot=NULL;
+    q->cache_key.len=0;
     q->shareable_udp=false; /* Keep the existing waiters on this query. */
     now=clock_ms();
     if(now>=q->failover_deadline_ms) return false;
@@ -1427,8 +1482,8 @@ static bool submit_until(const unsigned char *data,size_t len,Client *client,dns
         uint64_t now=clock_ms();
         if(now>=deadline_ms) {send_error(&pending,data,2);return true;}
         if(deadline_ms-now<(uint64_t)timeout_ms) timeout_ms=(long)(deadline_ms-now);
-    } else if(endpoint==&primary) pending.cache_slot=cache_slot_for(data,len,&info);
-    if(pending.cache_slot) {
+    } else if(endpoint==&primary) (void)cache_key_for(data,len,&info,&pending.cache_key);
+    if(pending.cache_key.len) {
         if(cache_reply(&pending,data)) {
             metrics.cache_hits++;
             record_client_query(client);
@@ -1695,12 +1750,11 @@ static size_t tcp_open_count(void) {
     return n;
 }
 static size_t cache_live_count(uint64_t now) {
-    /* The direct-mapped cache leaves expired bytes in place. Count only entries
-     * that could still be replayed; sampling never mutates or refreshes them. */
+    /* The cache leaves expired bytes in place. Count only entries that could
+     * still be replayed; sampling never mutates or refreshes them. */
     size_t live=0;
     for(size_t i=0;answer_cache && i<cache_entries;i++) {
-        const CacheEntry *entry=&answer_cache[i];
-        if(entry->key_len && now>=entry->received_ms && now<entry->expires_ms) live++;
+        if(cache_entry_live(&answer_cache[i],now)) live++;
     }
     return live;
 }
@@ -1922,7 +1976,7 @@ static void metric_response(MetricClient *c) {
         "# HELP dnsp_uptime_seconds Monotonic seconds since resolver listeners were initialized.\n"
         "# TYPE dnsp_uptime_seconds gauge\n"
         "dnsp_uptime_seconds %.3f\n"
-        "# HELP dnsp_cache_entries Live unexpired entries in the direct-mapped answer cache.\n"
+        "# HELP dnsp_cache_entries Live unexpired entries in the 2-way set-associative answer cache.\n"
         "# TYPE dnsp_cache_entries gauge\n"
         "dnsp_cache_entries %zu\n"
         "# HELP dnsp_cache_capacity Configured answer-cache slots; zero disables caching.\n"

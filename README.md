@@ -439,8 +439,11 @@ curl -fsS http://127.0.0.1:9153/metrics | grep '^dnsp_cache_'
 
 The cache is disabled by default. It reuses complete positive IN A, AAAA,
 SVCB and HTTPS answers, including CNAME chains, for matching UDP and TCP
-queries. The wire query must match byte for byte apart from the transaction
-ID. An empty EDNS(0) OPT is eligible. EDNS options, DNSSEC DO/CD queries
+queries. Entries are keyed on the question type, the lowercased name, the AD
+flag and whether the query carries an OPT record. The transaction ID, the case
+of the name and the EDNS UDP payload size do not split entries, and a hit
+restores the caller's spelling of the name so 0x20 randomisation still validates.
+An empty EDNS(0) OPT is eligible. EDNS options, DNSSEC DO/CD queries
 and truncated replies use the upstream path.
 
 For these four query types, the cache also accepts direct NXDOMAIN and NODATA
@@ -462,7 +465,9 @@ Expired entries are never served, even during upstream failure.
 [RFC 8484 cache interaction](https://www.rfc-editor.org/rfc/rfc8484.html#section-5.1)
 
 Storage is allocated once, with at most 4 KiB of reply data per slot plus
-metadata. A hash collision replaces the previous entry in that slot. Restarting
+metadata. Slots are grouped in pairs (2-way set-associative): a new entry
+replaces an expired or empty slot in its pair, otherwise the least recently
+used one. Restarting
 the process clears the cache. Hit and miss counts are also in the `SIGUSR1`
 status report. Misses count eligible queries that did not get a cached reply.
 
