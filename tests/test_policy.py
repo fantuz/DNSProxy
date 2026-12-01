@@ -486,10 +486,11 @@ class PolicyTests(unittest.TestCase):
             packets = [question(name, ident=i) for i, name in enumerate(('ads.example', 'ok.example', 'ads.example'))]
             with socket.create_connection(('127.0.0.1', port), timeout=5) as client:
                 client.sendall(b''.join(map(dns.Tests.frame, packets)))
+                # Local policy replies may overtake the forwarded one; match by ID.
+                answers = {answer[:2]: answer for answer in (dns.Tests.tcp_frame(client) for _ in packets)}
+                self.assertEqual(set(answers), {packet[:2] for packet in packets})
                 for packet in packets:
-                    answer = dns.Tests.tcp_frame(client)
-                    self.assertEqual(answer[:2], packet[:2])
-                    self.assertEqual(answer[3] & 15, 0 if packet == packets[1] else 5)
+                    self.assertEqual(answers[packet[:2]][3] & 15, 0 if packet == packets[1] else 5)
             self.assertEqual(len(upstream.received), 1)
 
     def test_check_only_rejects_bad_or_missing_inputs(self):

@@ -31,6 +31,12 @@ enum { DNS_HEADER=12, UDP_RX_MAX=65527, UDP_REPLY_MAX=4096, UDP_REPLY_DEFAULT=12
        DNS_OPT_SIZE=11, CACHE_MAX_ENTRIES=1024, CACHE_MAX_QUERY=DNS_HEADER+255+4+DNS_OPT_SIZE,
        CACHE_MAX_REPLY=4096, CACHE_MAX_ANSWERS=128, CACHE_MAX_TTL=3600 };
 enum { MAX_IDLE_EASIES=16, MAX_PARALLEL_BACKUPS=16 };
+/* Queries a TCP connection may have outstanding (dispatched upstream or with
+ * the reply not yet written). Beyond that, frames wait in the kernel buffer. */
+enum { TCP_MAX_PIPELINE=4 };
+/* Pipelined queries beyond a connection's first only use shared-pool headroom,
+ * so a few pipelining clients cannot starve UDP and other TCP clients. */
+enum { TCP_PARALLEL_ACTIVE_LIMIT=MAX_ACTIVE*3/4 };
 static unsigned udp_reply_max=UDP_REPLY_DEFAULT;
 static atomic_bool stopping;
 /* A process signal can be delivered to a libcurl resolver thread. */
@@ -248,14 +254,25 @@ typedef struct {
     bool loopback_http;
     uint64_t requests,replies,failures;
 } Upstream;
+/* A completed reply waiting to be written; data includes the 2-byte length. */
+typedef struct OutFrame OutFrame;
+struct OutFrame {
+    OutFrame *next;
+    size_t len;
+    unsigned rcode;
+    bool satisfies_query;
+    uint64_t started_ms;
+    unsigned char data[];
+};
 struct Client {
-    dnsp_socket_t fd;size_t have,need,sent,out_len;
+    dnsp_socket_t fd;size_t have,need,sent;
     struct sockaddr_storage source;
     unsigned char length[2];
-    unsigned char *in,*out;
-    unsigned out_rcode;
-    bool busy,read_eof,out_satisfies_query;uint64_t generation,queries_started;
-    uint64_t idle_since_ms,frame_deadline,write_deadline,query_started_ms,out_started_ms;
+    unsigned char *in;
+    OutFrame *out_head,*out_tail;size_t out_count;uint64_t out_enqueued;
+    unsigned inflight;uint16_t inflight_id[TCP_MAX_PIPELINE];
+    bool read_eof;uint64_t generation,queries_started;
+    uint64_t idle_since_ms,frame_deadline,write_deadline,query_started_ms;
 };
 struct Query {
     CURL *easy;
@@ -269,7 +286,7 @@ struct Query {
     DnsInfo info;
     struct sockaddr_storage peer;dnsp_socklen_t peer_len;
     UdpLocal udp_local;
-    Client *client;uint64_t generation;dnsp_socket_t udp_fd;
+    Client *client;uint64_t generation;dnsp_socket_t udp_fd;uint16_t client_id;
     bool shareable_udp,added_padding,retried_stale;
     size_t udp_waiter_count;
     UdpWaiter udp_waiters[MAX_UDP_WAITERS];
@@ -605,11 +622,27 @@ static void close_client(Client *c) {
         q=next;
     }
     if(c->fd!=DNSP_BAD_SOCKET) {dnsp_close(c->fd);metrics.tcp_closed++;}
-    free(c->in);free(c->out);c->in=c->out=NULL;
-    c->fd=DNSP_BAD_SOCKET;c->have=c->need=c->sent=c->out_len=0;
-    c->busy=c->read_eof=c->out_satisfies_query=false;c->generation++;c->queries_started=0;
+    free(c->in);c->in=NULL;
+    while(c->out_head) {OutFrame *next=c->out_head->next;free(c->out_head);c->out_head=next;}
+    c->out_tail=NULL;c->out_count=0;c->inflight=0;
+    c->fd=DNSP_BAD_SOCKET;c->have=c->need=c->sent=0;
+    c->read_eof=false;c->generation++;c->queries_started=0;
     c->frame_deadline=c->write_deadline=0;
-    c->query_started_ms=c->out_started_ms=0;
+    c->query_started_ms=0;
+}
+static bool tcp_id_outstanding(const Client *c,uint16_t id) {
+    for(unsigned i=0;i<c->inflight;i++) if(c->inflight_id[i]==id) return true;
+    for(const OutFrame *f=c->out_head;f;f=f->next) if(be16(f->data+2)==id) return true;
+    return false;
+}
+static void tcp_track(Client *c,uint16_t id) {
+    if(c->inflight<TCP_MAX_PIPELINE) c->inflight_id[c->inflight++]=id;
+}
+static void tcp_untrack(Client *c,uint16_t id) {
+    for(unsigned i=0;i<c->inflight;i++) if(c->inflight_id[i]==id) {
+        c->inflight_id[i]=c->inflight_id[--c->inflight];
+        return;
+    }
 }
 static void reply_dns(Query *q,const unsigned char *p,size_t n,unsigned ext_rcode,bool satisfies_query) {
     unsigned rcode=(ext_rcode<<4)|(p[3]&15);
@@ -617,17 +650,20 @@ static void reply_dns(Query *q,const unsigned char *p,size_t n,unsigned ext_rcod
     if(q->client) {
         Client *c=q->client;
         if(c->fd!=DNSP_BAD_SOCKET && c->generation==q->generation) {
-            c->out=malloc(n+2);
-            if(!c->out) {
+            OutFrame *frame=malloc(sizeof(*frame)+n+2);
+            if(!frame) {
                 log_failure(LOG_TCP_BUFFER,true,CURLE_OUT_OF_MEMORY,0,NULL,0);
                 return;
             }
-            c->out[0]=(unsigned char)(n>>8);c->out[1]=(unsigned char)n;
-            memcpy(c->out+2,p,n);c->out_len=n+2;c->sent=0;
-            c->out_rcode=bucket;
-            c->out_satisfies_query=satisfies_query;
-            c->out_started_ms=q->started_ms;
-            c->write_deadline=clock_ms()+tcp_io_ms;
+            frame->next=NULL;frame->len=n+2;
+            frame->data[0]=(unsigned char)(n>>8);frame->data[1]=(unsigned char)n;
+            memcpy(frame->data+2,p,n);
+            frame->rcode=bucket;
+            frame->satisfies_query=satisfies_query;
+            frame->started_ms=q->started_ms;
+            if(c->out_tail) c->out_tail->next=frame;
+            else {c->out_head=frame;c->sent=0;c->write_deadline=clock_ms()+tcp_io_ms;}
+            c->out_tail=frame;c->out_count++;c->out_enqueued++;
         }
     } else {
         dnsp_ssize_t written=dnsp_send_udp(q->udp_fd,(const struct sockaddr*)&q->peer,q->peer_len,
@@ -1073,7 +1109,6 @@ static bool start_upstream(Query *q,long timeout_ms) {
     }
     q->next=active;active=q;active_count++;
     metrics.upstream_requests++;endpoint->requests++;
-    if(q->client) q->client->busy=true;
     return true;
 fail:
     if(q->easy) curl_easy_cleanup(q->easy);
@@ -1279,6 +1314,7 @@ static void record_upstream_phases(CURL *easy,long connects) {
 }
 static void complete(Query *q,CURLcode code,bool deadline_expired) {
     long status=0,version=0,connects=0;
+    uint64_t enqueued_before=q->client?q->client->out_enqueued:0;
     char *content_type=NULL;
     double seconds=0;
     curl_easy_getinfo(q->easy,CURLINFO_RESPONSE_CODE,&status);
@@ -1358,9 +1394,10 @@ static void complete(Query *q,CURLcode code,bool deadline_expired) {
     }
     Client *client=q->client;
     bool attached=client && client->fd!=DNSP_BAD_SOCKET && client->generation==q->generation;
-    if(attached) client->busy=false;
+    if(attached) tcp_untrack(client,q->client_id);
     detach_query(q);
-    if(attached && !client->out_len) close_client(client);
+    /* Completing without queuing any reply leaves the client waiting forever. */
+    if(attached && client->out_enqueued==enqueued_before) close_client(client);
     if(retries) retry_udp_waiters(q,retries);
     free_query(q);
 }
@@ -1371,6 +1408,7 @@ static bool submit_until(const unsigned char *data,size_t len,Client *client,dns
     DnsResult result=dns_parse(data,len,NULL,&info);
     if(result==DNS_DROP) {metrics.invalid_queries++;return false;}
     Query pending={.req_len=len,.info=info,.client=client,.generation=client?client->generation:0,
+                   .client_id=be16(data),
                    .udp_fd=udp_fd,.peer_len=peer_len,.udp_local=local,.upstream=endpoint,
                    .started_ms=request_started_ms?request_started_ms:client?client->query_started_ms:clock_ms()};
     if(peer) pending.peer=*peer;
@@ -1432,6 +1470,7 @@ static bool submit_until(const unsigned char *data,size_t len,Client *client,dns
         q->padded_len=len+extra;
     }
     if(!start_upstream(q,timeout_ms)) {free_query(q);goto reject;}
+    if(client) tcp_track(client,q->client_id);
     if(!deadline_ms) record_client_query(client);
     return true;
 setup_failure:
@@ -1513,13 +1552,23 @@ static dnsp_socket_t listener(const char *role,int type,const char *bindip,int p
             role,port,error,dnsp_socket_message(error));
     return DNSP_BAD_SOCKET;
 }
-/* At most one in-flight query and one fully buffered successor per TCP
- * connection. Framing reads stop exactly at a message boundary: further
- * pipelined messages stay in the kernel receive buffer (backpressure).
- * Responses are emitted in request order. */
+/* A connection keeps up to TCP_MAX_PIPELINE queries outstanding: dispatched
+ * upstream, or answered with the reply not yet written. Replies are written as
+ * they complete, so they may be out of request order (RFC 7766 section 6.2.1.1);
+ * clients match them by ID. Framing reads stop exactly at a message boundary
+ * and one complete frame may wait for capacity. Further pipelined messages stay
+ * in the kernel receive buffer (backpressure). A frame whose ID is already
+ * outstanding waits for that reply to be written, which keeps clients that
+ * reuse an ID in request order. */
 static bool start_tcp_query(Client *c) {
-    if(c->fd==DNSP_BAD_SOCKET || c->busy || c->out_len || !c->need || c->have!=c->need) return true;
-    if(!submit(c->in,c->need,c,-1,NULL,0,(UdpLocal){0}) || (!c->busy && !c->out_len)) {
+    if(c->fd==DNSP_BAD_SOCKET || !c->need || c->have!=c->need) return true;
+    if(c->inflight+c->out_count>=TCP_MAX_PIPELINE || tcp_id_outstanding(c,be16(c->in))) return true;
+    if(c->inflight && active_count>=TCP_PARALLEL_ACTIVE_LIMIT) return true;
+    unsigned inflight_before=c->inflight;
+    uint64_t enqueued_before=c->out_enqueued;
+    /* Accepted work either starts an upstream query or queues a local reply. */
+    if(!submit(c->in,c->need,c,-1,NULL,0,(UdpLocal){0}) ||
+       (c->inflight==inflight_before && c->out_enqueued==enqueued_before)) {
         close_client(c);
         return false;
     }
@@ -1530,29 +1579,29 @@ static bool start_tcp_query(Client *c) {
 }
 static short tcp_events(const Client *c) {
     short ev=0;
-    if(c->out_len) ev|=POLLOUT;
+    if(c->out_head) ev|=POLLOUT;
     /* No POLLIN when a complete successor frame is buffered: avoid spin. */
     if(!c->read_eof && (!c->need || c->have<c->need)) ev|=POLLIN;
     return ev;
 }
 static void tcp_io(Client *c,short events) {
     if(c->fd==DNSP_BAD_SOCKET) return;
-    if(c->out_len && (events&POLLOUT)) {
-        dnsp_ssize_t n=dnsp_send(c->fd,c->out+c->sent,c->out_len-c->sent);
+    while(c->out_head && (events&POLLOUT)) {
+        OutFrame *frame=c->out_head;
+        dnsp_ssize_t n=dnsp_send(c->fd,frame->data+c->sent,frame->len-c->sent);
         if(n>0) c->sent+=(size_t)n;
-        else if(n<0 && dnsp_socket_retry()) return;
+        else if(n<0 && dnsp_socket_retry()) break;
         else {close_client(c);return;}
-        if(c->sent==c->out_len) {
-            record_client_reply(c->out_started_ms,true,c->out_satisfies_query,c->out_rcode);
-            c->out_started_ms=0;
-            c->out_satisfies_query=false;
-            free(c->out);c->out=NULL;
-            c->out_len=c->sent=0;
-            c->write_deadline=0;
-            c->idle_since_ms=clock_ms();
-            if(c->need && c->have==c->need && !start_tcp_query(c)) return;
-            if(c->read_eof && !c->busy && !c->out_len) close_client(c);
-        }
+        if(c->sent<frame->len) break;
+        record_client_reply(frame->started_ms,true,frame->satisfies_query,frame->rcode);
+        c->out_head=frame->next;
+        if(!c->out_head) c->out_tail=NULL;
+        free(frame);
+        c->out_count--;c->sent=0;
+        c->write_deadline=c->out_head?clock_ms()+tcp_io_ms:0;
+        c->idle_since_ms=clock_ms();
+        if(c->need && c->have==c->need && !start_tcp_query(c)) return;
+        if(c->read_eof && !c->inflight && !c->out_head) {close_client(c);return;}
     }
     if(c->fd==DNSP_BAD_SOCKET || c->read_eof ||
        (c->need && c->have==c->need) || !(events&POLLIN)) return;
@@ -1564,7 +1613,7 @@ static void tcp_io(Client *c,short events) {
         metrics.tcp_half_closes++;
         /* A half-closed writer may still be waiting to read its replies. */
         if(c->have || c->need) {close_client(c);return;}
-        if(!c->busy && !c->out_len) close_client(c);
+        if(!c->inflight && !c->out_head) close_client(c);
         return;
     }
     if(n<0) {if(!dnsp_socket_retry()) close_client(c);return;}
@@ -1584,8 +1633,7 @@ static void tcp_io(Client *c,short events) {
     if(c->need && c->have==c->need) {
         c->frame_deadline=0;
         c->query_started_ms=clock_ms();
-        if(c->busy || c->out_len) metrics.tcp_pipeline_buffered++;
-        else (void)start_tcp_query(c);
+        if(start_tcp_query(c) && c->need && c->have==c->need) metrics.tcp_pipeline_buffered++;
     }
 }
 static void udp_io(dnsp_socket_t fd) {
@@ -1967,7 +2015,7 @@ static uint64_t tcp_deadline(const Client *c,uint64_t idle_ms) {
     if(c->frame_deadline && (!c->write_deadline || c->frame_deadline<c->write_deadline))
         return c->frame_deadline;
     if(c->write_deadline) return c->write_deadline;
-    if(c->busy) return 0; /* libcurl owns the in-flight deadline */
+    if(c->inflight) return 0; /* libcurl owns the in-flight deadline */
     return c->idle_since_ms+idle_ms;
 }
 static void expire_clients(uint64_t now,uint64_t idle_ms) {

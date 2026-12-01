@@ -60,7 +60,7 @@ addresses are never metric labels.
 Timing starts when a complete request is received (a full frame for TCP) and
 ends when the full reply is written. Cache hits, policy blocks, DNS errors and
 truncations count; abandoned requests and failed writes do not. Coalesced UDP
-clients have individual arrival times. TCP timings include pipeline queueing.
+clients have individual arrival times. TCP timings include time a frame waits for pipeline capacity.
 
 `dnsp_upstream_duration_seconds` measures each completed DoH attempt, including
 failures. Cancelled losing races and client-disconnect cancellations are

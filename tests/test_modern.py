@@ -415,6 +415,13 @@ class Tests(unittest.TestCase):
     def frame(payload):
         return struct.pack('!H', len(payload)) + payload
 
+    def tcp_replies(self, sock, count):
+        # Replies to pipelined queries may arrive in any order; match by ID.
+        replies = [self.tcp_frame(sock) for _ in range(count)]
+        by_id = {reply[:2]: reply for reply in replies}
+        self.assertEqual(len(by_id), count, 'duplicate reply IDs')
+        return replies, by_id
+
     def test_tcp_reuses_connection(self):
         before = self.metrics()
         with socket.create_connection(('127.0.0.1', self.port), timeout=4) as sock:
@@ -488,20 +495,164 @@ class Tests(unittest.TestCase):
             client.sendall(self.frame(QUERY))
             self.assertEqual(self.tcp_frame(client), make_response(QUERY))
 
-    def test_tcp_pipelined_frames_ordered(self):
+    def test_tcp_pipelined_frames_answered_by_id(self):
         count = 8
         packets = [query(ident=3000+i) for i in range(count)]
-        before = self.metrics()
         with socket.create_connection(('127.0.0.1', self.port), timeout=4) as sock:
             sock.settimeout(6)
             sock.sendall(b''.join(map(self.frame, packets)))
-            for packet in packets:
-                answer = self.tcp_frame(sock)
-                self.assertEqual(answer[:2], packet[:2])
-                self.assertEqual(answer[2:4], b'\x81\x80')
+            _, by_id = self.tcp_replies(sock, count)
+        self.assertEqual(set(by_id), {packet[:2] for packet in packets})
+        for packet in packets:
+            self.assertEqual(by_id[packet[:2]][2:4], b'\x81\x80')
+            self.assertEqual(by_id[packet[:2]][12:], packet[12:])
+
+    def test_tcp_pipelined_queries_run_in_parallel(self):
+        # Each qtype 65010 query is held upstream for 0.7 s; serial dispatch
+        # would take 2.8 s for four of them.
+        packets = [query(65010, ident=3100+i) for i in range(4)]
+        with socket.create_connection(('127.0.0.1', self.port), timeout=4) as sock:
+            sock.settimeout(6)
+            started = time.monotonic()
+            sock.sendall(b''.join(map(self.frame, packets)))
+            _, by_id = self.tcp_replies(sock, len(packets))
+            elapsed = time.monotonic() - started
+        self.assertEqual(set(by_id), {packet[:2] for packet in packets})
+        self.assertLess(elapsed, 2.0, 'pipelined queries were dispatched one at a time')
+
+    def test_tcp_fast_reply_overtakes_slow_query(self):
+        slow, fast = query(65010, ident=3200), query(ident=3201)
+        with socket.create_connection(('127.0.0.1', self.port), timeout=4) as sock:
+            sock.settimeout(6)
+            sock.sendall(self.frame(slow) + self.frame(fast))
+            replies, _ = self.tcp_replies(sock, 2)
+        self.assertEqual([reply[:2] for reply in replies], [fast[:2], slow[:2]])
+
+    def test_tcp_reused_id_waits_for_the_earlier_reply(self):
+        # A query whose ID is still outstanding is held back, so clients that
+        # reuse an ID keep receiving replies in request order.
+        slow, fast = query(65010, ident=3300), query(1, ident=3300)
+        before = self.metrics()
+        with socket.create_connection(('127.0.0.1', self.port), timeout=4) as sock:
+            sock.settimeout(6)
+            sock.sendall(self.frame(slow) + self.frame(fast))
+            first, second = self.tcp_frame(sock), self.tcp_frame(sock)
+        self.assertEqual((first[:2], second[:2]), (slow[:2], fast[:2]))
+        self.assertEqual(struct.unpack('!H', first[question_end(first)-4:question_end(first)-2])[0], 65010)
+        self.assertEqual(struct.unpack('!H', second[question_end(second)-4:question_end(second)-2])[0], 1)
         after = self.metrics()
         self.assertGreaterEqual(self.metric(after, 'dnsp_tcp_pipeline_buffered_total') -
                                 self.metric(before, 'dnsp_tcp_pipeline_buffered_total'), 1)
+
+    def test_tcp_pipeline_depth_is_bounded(self):
+        count = 8  # twice the per-connection limit
+        packets = [query(65010, ident=3400+i) for i in range(count)]
+        before = self.metrics()
+        peak = 0
+        with socket.create_connection(('127.0.0.1', self.port), timeout=4) as sock:
+            sock.settimeout(6)
+            sock.sendall(b''.join(map(self.frame, packets)))
+            deadline = time.monotonic() + .6
+            while time.monotonic() < deadline:
+                peak = max(peak, self.metric(self.metrics(), 'dnsp_queries_inflight'))
+                time.sleep(.02)
+            self.assertEqual(peak, 4)
+            _, by_id = self.tcp_replies(sock, count)
+        self.assertEqual(set(by_id), {packet[:2] for packet in packets})
+        after = self.metrics()
+        self.assertGreaterEqual(self.metric(after, 'dnsp_tcp_pipeline_buffered_total') -
+                                self.metric(before, 'dnsp_tcp_pipeline_buffered_total'), 1)
+
+    def test_tcp_rst_cancels_every_inflight_query(self):
+        before = self.metrics()
+        sock = socket.create_connection(('127.0.0.1', self.port), timeout=4)
+        try:
+            sock.sendall(b''.join(self.frame(query(65010, ident=3500+i)) for i in range(3)))
+            deadline = time.monotonic() + 2
+            while self.metric(self.metrics(), 'dnsp_queries_inflight') < 3:
+                self.assertLess(time.monotonic(), deadline, 'queries never reached the upstream queue')
+                time.sleep(.01)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
+                            struct.pack('HH' if os.name == 'nt' else 'ii', 1, 0))  # abortive close / RST
+        finally:
+            sock.close()
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            after = self.metrics()
+            cancelled = (self.metric(after, 'dnsp_tcp_cancelled_upstream_total') -
+                         self.metric(before, 'dnsp_tcp_cancelled_upstream_total'))
+            if cancelled >= 3:
+                self.assertEqual(cancelled, 3)
+                self.assertEqual(self.metric(after, 'dnsp_queries_inflight'), 0)
+                break
+            time.sleep(.02)
+        else:
+            self.fail('RST did not cancel all in-flight upstream queries')
+
+    def test_tcp_pipelining_leaves_pool_headroom(self):
+        # Extra pipelined queries may only use shared-pool capacity below 3/4
+        # of the limit, so a few pipelining clients cannot starve everyone else.
+        class Backlog(HTTP):
+            request_queue_size = 64
+        gate = threading.Event()
+        upstream = Backlog(('127.0.0.1', 0), DoH)
+        upstream.coalesce_gate = gate  # holds every 'coalesce' query upstream
+        threading.Thread(target=upstream.serve_forever, daemon=True).start()
+        self.addCleanup(upstream.server_close)
+        self.addCleanup(upstream.shutdown)
+        self.addCleanup(gate.set)
+        port, metrics_port = unused_ports()
+        base = query(ident=0)
+        def held(ident):
+            return struct.pack('!H', ident) + base[2:12] + b'\x08coalesce' + base[16:]
+        connections, packets = 32, 4  # 128 queries wanted: the pool holds 128
+        with tempfile.TemporaryFile(mode='w+b') as logfile:
+            proc = spawn_proxy([
+                str(BINARY), '-p', str(port), '-m', str(metrics_port),
+                '--max-host-connections', '16', '--doh-timeout-ms', '15000',
+                '-s', f'http://127.0.0.1:{upstream.server_port}/dns-query'
+            ], stdout=subprocess.DEVNULL, stderr=logfile)
+            socks = []
+            try:
+                def inflight():
+                    return self.metric(self.metrics(metrics_port), 'dnsp_queries_inflight')
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and proc.poll() is None:
+                    try:
+                        inflight()
+                        break
+                    except (OSError, AssertionError):
+                        time.sleep(.05)
+                for i in range(connections):
+                    socks.append(socket.create_connection(('127.0.0.1', port), timeout=4))
+                    socks[-1].sendall(self.frame(held(i * 16)))
+                deadline = time.monotonic() + 5
+                while inflight() < connections:  # every connection's first query is in
+                    self.assertLess(time.monotonic(), deadline, 'first queries never started')
+                    time.sleep(.02)
+                for i, sock in enumerate(socks):
+                    sock.sendall(b''.join(self.frame(held(i * 16 + j)) for j in range(1, packets)))
+                peak = 0
+                deadline = time.monotonic() + 1.2
+                while time.monotonic() < deadline:
+                    peak = max(peak, inflight())
+                    time.sleep(.02)
+                self.assertEqual(peak, 96)  # not the 128 that were requested
+                gate.set()
+                for i, sock in enumerate(socks):
+                    sock.settimeout(10)
+                    _, by_id = self.tcp_replies(sock, packets)
+                    self.assertEqual(set(by_id), {struct.pack('!H', i * 16 + j) for j in range(packets)})
+            finally:
+                for sock in socks:
+                    sock.close()
+                gate.set()
+                terminate_proxy(proc)
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=3)
 
     def test_tcp_parallel_reused_sessions(self):
         errors = []
@@ -511,10 +662,9 @@ class Tests(unittest.TestCase):
                 with socket.create_connection(('127.0.0.1', self.port), timeout=4) as sock:
                     sock.settimeout(6)
                     sock.sendall(b''.join(map(self.frame, packets)))
-                    for packet in packets:
-                        answer = self.tcp_frame(sock)
-                        if answer[:2] != packet[:2]:
-                            raise AssertionError((answer[:2], packet[:2]))
+                    _, by_id = self.tcp_replies(sock, len(packets))
+                    if set(by_id) != {packet[:2] for packet in packets}:
+                        raise AssertionError((sorted(by_id), [packet[:2] for packet in packets]))
             except Exception as exc:
                 errors.append((index, repr(exc)))
         jobs = [threading.Thread(target=worker, args=(i,)) for i in range(12)]
@@ -532,9 +682,8 @@ class Tests(unittest.TestCase):
             sock.settimeout(5)
             sock.sendall(b''.join(map(self.frame, packets)))
             sock.shutdown(socket.SHUT_WR)
-            for packet in packets:
-                answer = self.tcp_frame(sock)
-                self.assertEqual(answer[:2], packet[:2])
+            _, by_id = self.tcp_replies(sock, len(packets))
+            self.assertEqual(set(by_id), {packet[:2] for packet in packets})
             self.assertEqual(sock.recv(1), b'')
         after = self.metrics()
         self.assertGreater(self.metric(after, 'dnsp_tcp_half_closes_total'),
@@ -557,7 +706,7 @@ class Tests(unittest.TestCase):
         try:
             frames = self.frame(query(qtype=65010, ident=4500))
             if buffered:
-                frames += self.frame(query(ident=4501))
+                frames += self.frame(query(ident=4500))  # same ID: held until the first reply is written
             sock.sendall(frames)
             deadline = time.monotonic() + 2
             while time.monotonic() < deadline:

@@ -402,8 +402,11 @@ flowchart LR
 - Query format errors receive `FORMERR` when the DNS header is available.
   AXFR, IXFR and unsupported opcodes receive `NOTIMP`. This service forwards
   single DNS exchanges. The upstream handles DNSSEC validation.
-- A persistent TCP session accepts pipelined queries and sends replies in
-  order, with one upstream request in flight per session. DNS/TCP has 128
+- A persistent TCP session accepts pipelined queries, runs up to four of them
+  in parallel and writes each reply as it completes, so replies can arrive out
+  of request order ([RFC 7766](https://www.rfc-editor.org/rfc/rfc7766#section-6.2.1.1));
+  clients match them by ID. A query that reuses the ID of one still outstanding
+  waits for it, so such clients stay in order. DNS/TCP has 128
   connection slots. Set `--tcp-max-per-source` for clients sharing an address.
   With 96 or more open connections, the idle timeout is capped at 3 seconds.
   Partial frame reads and response writes keep their separate I/O deadlines.

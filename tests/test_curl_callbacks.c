@@ -100,15 +100,29 @@ static bool tcp_write_resumes_under_backpressure(void) {
             received+=(size_t)n;
             tcp_io(&client,POLLOUT);
         }
-        ok=ok && !client.out && !client.write_deadline && metrics.queries_satisfied==satisfied+1 &&
+        ok=ok && !client.out_head && !client.write_deadline && metrics.queries_satisfied==satisfied+1 &&
            be16(wire)==sizeof(payload) && !memcmp(wire+2,payload,sizeof(payload));
     }
     if(ok) {
+        /* Completed replies queue behind each other and are written in order. */
+        static const unsigned char first[16]={0xaa,0xbb,0x81,0x80},second[16]={0xcc,0xdd,0x81,0x80};
+        reply_dns(&q,first,sizeof(first),0,true);
+        reply_dns(&q,second,sizeof(second),0,true);
+        ok=client.out_count==2 && client.out_head && client.out_head->next==client.out_tail &&
+           client.write_deadline;
+        tcp_io(&client,POLLOUT);
+        unsigned char got[2*(sizeof(first)+2)];
+        ok=ok && recv(fd[1],got,sizeof(got),MSG_WAITALL)==(ssize_t)sizeof(got) &&
+           !client.out_head && !client.out_tail && !client.out_count && !client.write_deadline &&
+           be16(got)==sizeof(first) && !memcmp(got+2,first,sizeof(first)) &&
+           be16(got+2+sizeof(first))==sizeof(second) && !memcmp(got+4+sizeof(first),second,sizeof(second));
+    }
+    if(ok) {
         reply_dns(&q,payload,sizeof(payload),0,true);
-        ok=client.out!=NULL;
+        ok=client.out_head!=NULL;
         close(fd[1]);fd[1]=-1;
         tcp_io(&client,POLLOUT);
-        ok=ok && client.fd<0 && !client.out && metrics.queries_satisfied==satisfied+1 && metrics.client_rcodes[3]==nxdomain+1;
+        ok=ok && client.fd<0 && !client.out_head && metrics.queries_satisfied==satisfied+3 && metrics.client_rcodes[3]==nxdomain+1;
     }
     close_client(&client);
     if(fd[1]>=0) close(fd[1]);
@@ -153,11 +167,12 @@ int main(void) {
         0x12,0x34,1,0,0,1,0,0,0,0,0,0,0,0,1,0,1
     };
     active_count=MAX_ACTIVE;
-    if(!submit(request,sizeof(request),&client,-1,NULL,0,(UdpLocal){0}) || client.busy ||
+    if(!submit(request,sizeof(request),&client,-1,NULL,0,(UdpLocal){0}) || client.inflight ||
        active_count!=MAX_ACTIVE || metrics.overload!=1) return 10;
-    bool valid=client.out && client.out_len==sizeof(request)+2 && be16(client.out)==sizeof(request) &&
-               be16(client.out+2)==0x1234 && (client.out[5]&15)==2;
-    free(client.out);
+    const OutFrame *reply=client.out_head;
+    bool valid=reply && !reply->next && reply->len==sizeof(request)+2 && be16(reply->data)==sizeof(request) &&
+               be16(reply->data+2)==0x1234 && (reply->data[5]&15)==2;
+    free(client.out_head);client.out_head=client.out_tail=NULL;client.out_count=0;
     if(!valid) return 11;
     if(!udp_dispatch_is_bounded()) return 12;
     if(!tcp_write_resumes_under_backpressure()) return 13;
