@@ -4,6 +4,7 @@ import contextlib
 import importlib.util
 import io
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -157,7 +158,17 @@ class RepositoryFormula(unittest.TestCase):
         self.assertIn('skip_clean "libexec"', text)
         self.assertIn('system "/bin/bash", "scripts/build-macos.sh"', text)
         self.assertNotIn('depends_on "gtk4"', text)  # the monitor stays optional
+        self.assertIn("keep_alive crashed: true", text)
         self.assertTrue(text.endswith("end\n"))
+
+    def test_the_service_runs_what_the_console_launcher_runs(self):
+        launcher = (ROOT / "packaging/macos/Start-DNSProxy.command").read_text()
+        command = launcher.strip().splitlines()[-1].split()
+        self.assertEqual(command[:2], ["exec", "./dnsp-modern"])
+        service = re.search(
+            r'run \[opt_bin/"dnsp-modern", (.*?)\]', FORMULA.read_text(), re.S
+        )
+        self.assertEqual(re.findall(r'"([^"]+)"', service[1]), command[2:])
 
 
 if __name__ == "__main__":

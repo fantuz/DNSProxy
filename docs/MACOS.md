@@ -90,18 +90,34 @@ brew install gtk4 pygobject3
 open "$(brew --prefix dnsp-modern)/libexec/DNSProxy.app"   # or run: dnsp-gui
 ```
 
+To keep the resolver running in the background, start it as a Homebrew service:
+
+```sh
+brew services start dnsp-modern
+brew services stop dnsp-modern
+```
+
+It runs as you, not as root, with the settings of **Start-DNSProxy.command**:
+loopback addresses `127.0.0.1` and `::1`, UDP and TCP port **5053**, a 256-entry
+cache, and metrics on port 9090. It starts at login and restarts after a crash. It
+uses an unprivileged port and does not change your Mac's DNS settings. Its log is
+`$(brew --prefix)/var/log/dnsp-modern.log`. For a system service on port 53 with
+reversible DNS configuration, use [Persistent launchd service](#persistent-launchd-service)
+with the packaged archive; the service helper is installed in `libexec` but not
+linked into your `PATH`.
+
 Run `brew update && brew upgrade dnsp-modern` for a newer release. The formula is
 moved to each release after it is published, so it can trail the
-[releases page](https://github.com/fantuz/DNSProxy/releases). `brew uninstall
-dnsp-modern` removes it. The service helper is installed in `libexec` but not
-linked into your `PATH`. The launchd service instructions below describe the
-packaged archive.
+[releases page](https://github.com/fantuz/DNSProxy/releases) by the time it takes to
+merge the pin. `brew uninstall dnsp-modern` removes it.
 
 CI builds the formula from its pinned tag and from each pull request's sources on
 Apple Silicon and Intel, runs its test, and checks the app's signature and that
 nothing is quarantined. The pull request build also opens the installed app through
-LaunchServices. Maintainers re-pin after a release with
-`python3 scripts/homebrew-pin.py pin vX.Y.Z-modern`.
+LaunchServices, and it starts the background service and probes it. After each release
+a workflow prepares the pin to it as a pull request
+([how it works](GITHUB-MAINTENANCE.md#homebrew-formula-pin)). Maintainers can also
+re-pin by hand with `python3 scripts/homebrew-pin.py pin vX.Y.Z-modern`.
 
 ## If the app or a launcher will not open
 

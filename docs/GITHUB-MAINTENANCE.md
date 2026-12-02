@@ -23,6 +23,27 @@ template and branch rules directly when assessing this project.
 [Contributing](../CONTRIBUTING.md) ·
 [GitHub community metrics](https://docs.github.com/en/rest/metrics/community)
 
+## Homebrew formula pin
+
+`Formula/dnsp-modern.rb` builds one published release from its tag and a fixed
+commit. After each successful run of the main workflow on `master`, the
+[Homebrew pin workflow](../.github/workflows/dnsp-modern-homebrew-pin.yml) asks
+GitHub for the newest published, non-draft release whose assets are all
+uploaded, checks that its tag names a commit on `master` whose `VERSION`
+matches, and pushes one formula-only commit to `automation/homebrew-vX.Y.Z-modern`.
+It never writes to `master`, because the ruleset requires `DNSProxy PR checks`
+and a workflow using the default token can neither push there nor start the checks
+of a pull request it opens.
+
+| Secret `HOMEBREW_PIN_TOKEN` | Result |
+| --- | --- |
+| Not set | The run summary links to a ready pull request from the pin branch. Open it yourself; its checks then run as for any pull request, including the `homebrew` job, which builds the formula on Apple Silicon and Intel |
+| A fine-grained token or app token with **Contents** and **Pull requests** write access | The workflow opens the pull request itself, so its checks start, and asks GitHub to merge it when they pass. This needs **Allow auto-merge** in the repository settings |
+
+Merging the pin runs the workflow again, which finds the formula up to date and
+deletes the branch. **Run workflow** on `master` does the same reconciliation on
+demand. `python3 scripts/homebrew-pin.py check` reports a pinned tag that has moved.
+
 ## Controls as the project grows
 
 | Scale | What to check | Where the maintainer acts |

@@ -120,6 +120,50 @@ jobs:
           fi
           test -x "$prefix/bin/dnsp-gui"
           "$prefix/bin/dnsp-modern" --version
+      - name: Run the background service through brew services
+        run: |
+          set -euo pipefail
+          report() {
+            brew services info "$FORMULA" || true
+            cat "$(brew --prefix)/var/log/dnsp-modern.log" || true
+          }
+          brew services start "$FORMULA"
+          python3 - <<'PY' || { report; brew services stop "$FORMULA" || true; exit 1; }
+          import socket
+          import sys
+          import time
+
+          query = b'\x12\x34\x01\x00\x00\x01' + b'\0' * 6
+          deadline = time.monotonic() + 45
+
+
+          def probe():
+              for family, address in ((socket.AF_INET, '127.0.0.1'), (socket.AF_INET6, '::1')):
+                  with socket.socket(family, socket.SOCK_DGRAM) as client:
+                      client.settimeout(1)
+                      client.sendto(query, (address, 5053))
+                      answer = client.recv(4096)
+                  assert answer[:2] == query[:2] and answer[3] & 15 == 1, answer
+              with socket.create_connection(('127.0.0.1', 9090), timeout=2):
+                  pass
+
+
+          while True:
+              try:
+                  probe()
+                  break
+              except (OSError, AssertionError) as error:
+                  if time.monotonic() > deadline:
+                      sys.exit(f'The service did not answer on port 5053: {error!r}')
+                  time.sleep(1)
+          print('The background service answers on 127.0.0.1 and ::1, port 5053')
+          PY
+          brew services stop "$FORMULA"
+          sleep 3
+          if python3 -c "import socket; socket.create_connection(('127.0.0.1', 9090), timeout=2)" 2>/dev/null; then
+            echo '::error::The service still listens after brew services stop'
+            exit 1
+          fi
       - name: Audit the formula
         # The checkout copy points at a local tarball, so only the published recipe is audited.
         if: matrix.source == 'pinned' && matrix.arch == 'arm64'

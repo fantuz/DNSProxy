@@ -1,0 +1,68 @@
+name: DNSProxy modern - Homebrew pin
+
+# After each published release, prepare a pull request that moves
+# Formula/dnsp-modern.rb to it. The master ruleset requires the
+# "DNSProxy PR checks" result before any commit lands, and pull requests opened
+# with the default workflow token do not start checks. The workflow therefore
+# pushes the pin to a branch and either opens the pull request with the optional
+# HOMEBREW_PIN_TOKEN secret or leaves a one-click link in the run summary.
+
+"on":
+  workflow_run:
+    workflows: ['DNSProxy modern - test and package']
+    types: [completed]
+  workflow_dispatch:
+
+permissions: {}
+
+# Reordered or repeated events always resolve the newest published release.
+concurrency:
+  group: dnsproxy-homebrew-pin
+  cancel-in-progress: false
+
+jobs:
+  pin:
+    name: Pin the newest published release
+    if: >-
+      github.repository == 'fantuz/DNSProxy' && (
+        (github.event_name == 'workflow_dispatch' &&
+         github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
+        (github.event_name == 'workflow_run' &&
+         github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.event == 'push' &&
+         github.event.workflow_run.head_repository.full_name == github.repository &&
+         github.event.workflow_run.head_branch == github.event.repository.default_branch))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      PIN_TOKEN: ${{ secrets.HOMEBREW_PIN_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - id: pin
+        name: Prepare the pin for the newest published release
+        run: python3 scripts/homebrew-pin.py reconcile --default-branch "$DEFAULT_BRANCH"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Open the pull request and ask for auto-merge
+        if: steps.pin.outputs.changed == 'true' && env.PIN_TOKEN != ''
+        env:
+          # A pull request opened with a personal or app token starts its checks.
+          GH_TOKEN: ${{ secrets.HOMEBREW_PIN_TOKEN }}
+          BRANCH: ${{ steps.pin.outputs.branch }}
+          TAG: ${{ steps.pin.outputs.tag }}
+        run: |
+          set -euo pipefail
+          number=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -z "$number" ]; then
+            gh pr create --base "$DEFAULT_BRANCH" --head "$BRANCH" \
+              --title "Pin Homebrew dnsp-modern to $TAG" \
+              --body "Moves \`Formula/dnsp-modern.rb\` to the published release $TAG. Opened automatically by the Homebrew pin workflow. The \`homebrew\` check builds the formula from that tag on Apple Silicon and Intel."
+          fi
+          gh pr merge "$BRANCH" --auto --merge ||
+            echo "::notice::Auto-merge could not be enabled. Merge the pull request once its checks pass."

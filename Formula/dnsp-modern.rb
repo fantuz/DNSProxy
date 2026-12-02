@@ -29,10 +29,24 @@ class DnspModern < Formula
     system "/usr/bin/codesign", "--verify", "--deep", "--strict", libexec/"DNSProxy.app"
   end
 
+  # The settings of Start-DNSProxy.command: loopback only, an unprivileged port, and
+  # loopback metrics for the desktop monitor. It restarts after a crash, not after
+  # a refusal to start (a busy port), which would otherwise loop.
+  service do
+    run [opt_bin/"dnsp-modern", "-l", "127.0.0.1", "-l", "::1", "-p", "5053",
+         "--bootstrap-address", "1.1.1.1", "--cache-entries", "256", "-m", "9090"]
+    keep_alive crashed: true
+    log_path var/"log/dnsp-modern.log"
+    error_log_path var/"log/dnsp-modern.log"
+  end
+
   def caveats
     <<~EOS
-      Start the resolver on loopback, without privileges:
+      Start the resolver in the foreground on loopback, without privileges:
         dnsp-modern -l 127.0.0.1 -p 5053 --bootstrap-address 1.1.1.1
+      or keep it running as a background service on 127.0.0.1 and ::1, port 5053,
+      with metrics on port 9090. It does not change your Mac's DNS settings:
+        brew services start dnsp-modern
 
       This copy was built on your Mac, so macOS does not hold it for first-launch
       approval. The desktop monitor is optional and needs Homebrew's GTK runtime:
