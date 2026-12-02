@@ -3,7 +3,8 @@
 Native archives from release 4.10.0 onward include an optional
 [Homebrew desktop interface](MACOS-GUI.md), with shared Python source and a Mac
 launcher. The native resolver and service helper do not require Homebrew.
-See the [4.10.0 release notes](releases/4.10.0.md).
+See the [4.10.0 release notes](releases/4.10.0.md). To build on your own Mac
+instead of downloading, see [Install with Homebrew](#install-with-homebrew).
 
 DNSProxy uses the same C resolver on macOS, Linux and Windows. Native packages
 are built separately for **Intel (x86-64)** and **Apple Silicon (arm64)**, with
@@ -66,6 +67,42 @@ tested on both architectures. HTTP/3 is not guaranteed by these packages.
 It also records the compiler profile and flags. Each executable contains only
 its advertised native architecture; the build rejects Rosetta-translated shells.
 
+## Install with Homebrew
+
+Homebrew builds DNSProxy on your Mac from a published release. Nothing is
+downloaded as a prebuilt app, so no quarantine mark is set and the first-launch
+approval described above does not apply. It needs Apple's Command Line Tools
+(`xcode-select --install`) and macOS 15 or newer.
+
+```sh
+brew tap fantuz/dnsproxy https://github.com/fantuz/DNSProxy
+brew install fantuz/dnsproxy/dnsp-modern
+dnsp-modern -l 127.0.0.1 -p 5053 --bootstrap-address 1.1.1.1
+```
+
+The formula runs `scripts/build-macos.sh` at a release tag and a fixed commit, then
+installs the resolver, the service helper and **DNSProxy.app** into Homebrew's
+`libexec` directory. `dnsp-modern` is linked into your `PATH`. The desktop monitor
+is optional and uses Homebrew's GTK runtime:
+
+```sh
+brew install gtk4 pygobject3
+open "$(brew --prefix dnsp-modern)/libexec/DNSProxy.app"   # or run: dnsp-gui
+```
+
+Run `brew update && brew upgrade dnsp-modern` for a newer release. The formula is
+moved to each release after it is published, so it can trail the
+[releases page](https://github.com/fantuz/DNSProxy/releases). `brew uninstall
+dnsp-modern` removes it. The service helper is installed in `libexec` but not
+linked into your `PATH`. The launchd service instructions below describe the
+packaged archive.
+
+CI builds the formula from its pinned tag and from each pull request's sources on
+Apple Silicon and Intel, runs its test, and checks the app's signature and that
+nothing is quarantined. The pull request build also opens the installed app through
+LaunchServices. Maintainers re-pin after a release with
+`python3 scripts/homebrew-pin.py pin vX.Y.Z-modern`.
+
 ## If the app or a launcher will not open
 
 Match what you see. Each row assumes you verified the archive as described above.
@@ -77,6 +114,7 @@ Match what you see. Each row assumes you verified the archive as described above
 | **DNSProxy is damaged and can't be opened** | An incomplete or altered download, or a copy macOS refuses to run | Download again, verify the checksum, then run `codesign --verify --deep --strict --verbose=2 /Applications/DNSProxy.app`. If the check fails, discard the copy. If it passes, the files match their signature and the refusal comes from Gatekeeper policy: report it with the details below |
 | **You can't use this version of the application with this version of macOS**, or the Mac is not supported | macOS older than 15, or the archive for the other processor | Check **About This Mac** and use the matching archive. The packages require macOS 15 or newer |
 | **DNSProxy could not open the desktop monitor** | The desktop screen needs Homebrew's GTK runtime. The alert says whether Homebrew is missing or none of its Pythons can load GTK 4, and **Copy Command** copies `brew install gtk4 pygobject3` | Run the command in Terminal, then open the app again. **Start-DNSProxy.command** runs the resolver without Homebrew |
+| You installed with Homebrew and the app does not open | A Homebrew build is not quarantined, so Gatekeeper's first-launch alerts do not apply. The usual cause is the missing GTK runtime | Run `brew install gtk4 pygobject3`, then `dnsp-gui` in Terminal to see its output. From release 4.13.0, `dnsp-gui --diagnose` prints the report described below |
 | The app bounces in the Dock and quits without a message | Something failed after the launcher chose a Python | Run the launcher in Terminal to see its output, as shown below |
 
 **Approving a verified folder at once.** After you have checked the archive and

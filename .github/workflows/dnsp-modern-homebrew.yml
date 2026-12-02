@@ -1,0 +1,147 @@
+name: DNSProxy modern - Homebrew formula
+
+"on":
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  pin:
+    name: Pinned release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - name: The pinned tag still names the pinned commit
+        run: python3 scripts/homebrew-pin.py check
+
+  install:
+    name: Build ${{ matrix.source }} (${{ matrix.arch }})
+    needs: pin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS 15 is the oldest release the packages support. Native CI covers macOS 26.
+        runner: [macos-15, macos-15-intel]
+        # checkout: this commit's sources through the formula's recipe.
+        # pinned: the formula exactly as users get it, from its pinned release tag.
+        source: [checkout, pinned]
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      HOMEBREW_NO_ANALYTICS: '1'
+      HOMEBREW_NO_ENV_HINTS: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - name: Confirm the runner architecture
+        env:
+          EXPECTED: ${{ matrix.arch }}
+        run: |
+          test "$(uname -m)" = "$EXPECTED"
+          sw_vers
+          brew --version
+      - name: Tap the formula
+        env:
+          SOURCE: ${{ matrix.source }}
+        run: |
+          set -euo pipefail
+          revision=$(git rev-parse HEAD)
+          if [[ "$SOURCE" == checkout ]]; then
+              # Build this commit through the recipe: a tarball of its sources replaces
+              # the release pin in a copy of the formula.
+              version=$(cat VERSION)
+              tarball="$RUNNER_TEMP/source/dnsp-modern-$version.tar.gz"
+              mkdir -p "$RUNNER_TEMP/source" "$RUNNER_TEMP/tap/Formula"
+              git archive --format=tar.gz --prefix="dnsp-modern-$version/" -o "$tarball" HEAD
+              python3 scripts/homebrew-pin.py local-copy --tarball "$tarball" \
+                --output "$RUNNER_TEMP/tap/Formula/dnsp-modern.rb"
+              git -C "$RUNNER_TEMP/tap" init --quiet
+              git -C "$RUNNER_TEMP/tap" add Formula
+              git -C "$RUNNER_TEMP/tap" -c user.name=ci -c user.email=ci@example.invalid \
+                commit --quiet -m 'Formula under test'
+              brew tap local/dnsproxy "file://$RUNNER_TEMP/tap"
+              echo 'FORMULA=local/dnsproxy/dnsp-modern' >> "$GITHUB_ENV"
+          else
+              # The tap contains the proposed recipe, even before it reaches the default branch.
+              brew tap fantuz/dnsproxy "file://$GITHUB_WORKSPACE"
+              tap_dir=$(brew --repository fantuz/dnsproxy)
+              test "$(git -C "$tap_dir" rev-parse HEAD)" = "$revision"
+              echo 'FORMULA=fantuz/dnsproxy/dnsp-modern' >> "$GITHUB_ENV"
+          fi
+      - name: Build and install from source
+        run: brew install --build-from-source --verbose "$FORMULA"
+      - name: Run the formula's own test
+        run: brew test "$FORMULA"
+      - name: Check the installed files
+        run: |
+          set -euo pipefail
+          prefix=$(brew --prefix "$FORMULA")
+          app="$prefix/libexec/DNSProxy.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign --verify --strict "$prefix/libexec/dnsp-modern"
+          codesign --verify --strict "$prefix/libexec/dnsp-macos"
+          signature=$(codesign --display --verbose=4 "$app" 2>&1)
+          printf '%s\n' "$signature"
+          grep -Eq 'Signature=adhoc|\(adhoc' <<< "$signature"
+          if grep -q 'Sealed Resources=none' <<< "$signature"; then
+            echo '::error::The installed app bundle signature does not seal its resources'
+            exit 1
+          fi
+          for executable in "$prefix/libexec/dnsp-modern" "$prefix/libexec/dnsp-macos" \
+                            "$app/Contents/MacOS/DNSProxy"; do
+            test "$(lipo -archs "$executable")" = "$(uname -m)"
+            otool -L "$executable" | tail -n +2 | awk '{print $1}' | while read -r dependency; do
+              case "$dependency" in /usr/lib/*|/System/Library/*) ;; *) echo "::error::Non-system dependency: $dependency"; exit 1 ;; esac
+            done
+          done
+          # A build on this Mac is never a download: macOS does not quarantine it.
+          if xattr -p com.apple.quarantine "$app" 2>/dev/null; then
+            echo '::error::The locally built app carries a quarantine mark'
+            exit 1
+          fi
+          test -x "$prefix/bin/dnsp-gui"
+          "$prefix/bin/dnsp-modern" --version
+      - name: Audit the formula
+        # The checkout copy points at a local tarball, so only the published recipe is audited.
+        if: matrix.source == 'pinned' && matrix.arch == 'arm64'
+        run: brew audit --strict --formula "$FORMULA"
+      - name: Install the optional desktop runtime
+        if: matrix.source == 'checkout'
+        run: brew install gtk4 pygobject3
+      - name: Open the installed app and read the launcher report
+        if: matrix.source == 'checkout'
+        run: |
+          set -euo pipefail
+          prefix=$(brew --prefix "$FORMULA")
+          app="$prefix/libexec/DNSProxy.app"
+          report=$("$app/Contents/Resources/gui/dnsp-gui-macos" --diagnose)
+          printf '%s\n' "$report"
+          grep -q '^Bundle seal: valid$' <<< "$report"
+          grep -q '^Download quarantine: absent$' <<< "$report"
+          grep -q '^GTK Python: /' <<< "$report"
+          # LaunchServices opens the app from the Cellar as Finder does.
+          out="$RUNNER_TEMP/app-stdout" err="$RUNNER_TEMP/app-stderr"
+          /usr/bin/open -n -W --stdout "$out" --stderr "$err" "$app" --args --help
+          grep -q -- --metrics-port "$out" || { cat "$err" || true; exit 1; }
+          help=$("$prefix/bin/dnsp-gui" --help)
+          grep -q -- --metrics-port <<< "$help"
+          codesign --verify --deep --strict "$app"

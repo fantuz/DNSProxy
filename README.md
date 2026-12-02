@@ -92,6 +92,9 @@ archive and try opening it once, an unidentified-developer alert can be
 approved for that item in **System Settings → Privacy & Security → Open Anyway
 → Open**. Managed Macs may require administrator approval.
 [Verify a Mac download and open it](docs/MACOS.md#download-and-start)
+To avoid the approval, [build it with Homebrew](docs/MACOS.md#install-with-homebrew):
+`brew tap fantuz/dnsproxy https://github.com/fantuz/DNSProxy` and
+`brew install fantuz/dnsproxy/dnsp-modern`.
 
 This project grew out of DNS transport and privacy experiments dating to roughly
 2009–2010 and work surrounding [RFC 8484](https://www.rfc-editor.org/rfc/rfc8484).
