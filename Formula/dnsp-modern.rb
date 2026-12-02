@@ -14,8 +14,9 @@ class DnspModern < Formula
   skip_clean "libexec"
 
   def install
-    # Apple's SDK and system libcurl; no Homebrew library is linked.
-    system "scripts/build-macos.sh"
+    # Apple's SDK and system libcurl; no Homebrew library is linked. The script
+    # is not executable in Git, and macOS's own bash 3.2 is the shell it targets.
+    system "/bin/bash", "scripts/build-macos.sh"
 
     arch = Hardware::CPU.arm? ? "arm64" : "x86_64"
     build = buildpath/"dist/macos-#{arch}"

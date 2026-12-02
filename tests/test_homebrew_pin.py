@@ -155,7 +155,7 @@ class RepositoryFormula(unittest.TestCase):
         text = FORMULA.read_text()
         self.assertIn("depends_on macos: :sequoia", text)
         self.assertIn('skip_clean "libexec"', text)
-        self.assertIn('system "scripts/build-macos.sh"', text)
+        self.assertIn('system "/bin/bash", "scripts/build-macos.sh"', text)
         self.assertNotIn('depends_on "gtk4"', text)  # the monitor stays optional
         self.assertTrue(text.endswith("end\n"))
 
