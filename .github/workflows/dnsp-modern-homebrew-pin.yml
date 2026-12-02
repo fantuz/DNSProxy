@@ -2,10 +2,11 @@ name: DNSProxy modern - Homebrew pin
 
 # After each published release, prepare a pull request that moves
 # Formula/dnsp-modern.rb to it. The master ruleset requires the
-# "DNSProxy PR checks" result before any commit lands, and pull requests opened
-# with the default workflow token do not start checks. The workflow therefore
-# pushes the pin to a branch and either opens the pull request with the optional
-# HOMEBREW_PIN_TOKEN secret or leaves a one-click link in the run summary.
+# "DNSProxy PR checks" result before any commit lands. Pull requests created or
+# updated with the default workflow token need approval to run their checks.
+# HOMEBREW_PIN_TOKEN authenticates both branch pushes and pull request creation
+# so checks also run automatically when an existing pin branch is refreshed.
+# Without it, the workflow leaves a one-click link in the run summary.
 
 "on":
   workflow_run:
@@ -44,6 +45,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
+          token: ${{ secrets.HOMEBREW_PIN_TOKEN || github.token }}
       - id: pin
         name: Prepare the pin for the newest published release
         run: python3 scripts/homebrew-pin.py reconcile --default-branch "$DEFAULT_BRANCH"
