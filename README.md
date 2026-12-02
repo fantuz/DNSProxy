@@ -56,11 +56,11 @@ by the interface. Monitoring an existing service is read-only. Linux packages,
 bundled Windows desktop installers and a Homebrew-based Mac launcher provide
 the platform-specific distribution formats.
 
-Release **v4.13.0-modern** contains 22 deliverables plus `SHA256SUMS`. These include Linux
+Release **v4.13.1-modern** contains 22 deliverables plus `SHA256SUMS`. These include Linux
 daemon/GUI packages, Windows portable ZIPs, resolver/service and bundled desktop
 setup EXEs, matching desktop-runtime source ZIPs, and native macOS archives with
 the Finder app for the Homebrew-based GUI. Each build records its source revision in
-addition to the version number. See the [4.13.0 release notes](docs/releases/4.13.0.md).
+addition to the version number. See the [4.13.1 release notes](docs/releases/4.13.1.md).
 
 [Windows setup guide](docs/WINDOWS.md)
 · [macOS setup guide](docs/MACOS.md)
@@ -644,6 +644,8 @@ before supplying a replacement. See
 
 ## Packages and releases
 
+The [4.13.1 release notes](docs/releases/4.13.1.md) cover macOS launch diagnostics,
+signed app integrity, Homebrew installation and release pinning.
 The [4.13.0 release notes](docs/releases/4.13.0.md) cover parallel DNS-over-TCP pipelining
 with out-of-order replies and the canonical-key, two-way answer cache.
 The [4.12.4 release notes](docs/releases/4.12.4.md) cover trusted blocklist validator

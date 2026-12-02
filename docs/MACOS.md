@@ -25,7 +25,7 @@ filename you downloaded. This example verifies the released Apple Silicon copy.
 For Intel, use the filename ending in `-macos-x86_64.tar.gz`.
 
 ```sh
-archive=dnsp-modern-4.13.0-macos-arm64.tar.gz
+archive=dnsp-modern-4.13.1-macos-arm64.tar.gz
 expected=$(awk -v f="$archive" '$2 == f {print $1}' SHA256SUMS)
 actual=$(shasum -a 256 "$archive") && [ "${actual%% *}" = "$expected" ] && echo "Archive verified"
 ```
@@ -130,7 +130,7 @@ Match what you see. Each row assumes you verified the archive as described above
 | **DNSProxy is damaged and can't be opened** | An incomplete or altered download, or a copy macOS refuses to run | Download again, verify the checksum, then run `codesign --verify --deep --strict --verbose=2 /Applications/DNSProxy.app`. If the check fails, discard the copy. If it passes, the files match their signature and the refusal comes from Gatekeeper policy: report it with the details below |
 | **You can't use this version of the application with this version of macOS**, or the Mac is not supported | macOS older than 15, or the archive for the other processor | Check **About This Mac** and use the matching archive. The packages require macOS 15 or newer |
 | **DNSProxy could not open the desktop monitor** | The desktop screen needs Homebrew's GTK runtime. The alert says whether Homebrew is missing or none of its Pythons can load GTK 4, and **Copy Command** copies `brew install gtk4 pygobject3` | Run the command in Terminal, then open the app again. **Start-DNSProxy.command** runs the resolver without Homebrew |
-| You installed with Homebrew and the app does not open | A Homebrew build is not quarantined, so Gatekeeper's first-launch alerts do not apply. The usual cause is the missing GTK runtime | Run `brew install gtk4 pygobject3`, then `dnsp-gui` in Terminal to see its output. From release 4.13.0, `dnsp-gui --diagnose` prints the report described below |
+| You installed with Homebrew and the app does not open | A Homebrew build is not quarantined, so Gatekeeper's first-launch alerts do not apply. The usual cause is the missing GTK runtime | Run `brew install gtk4 pygobject3`, then `dnsp-gui` in Terminal to see its output. From release 4.13.1, `dnsp-gui --diagnose` prints the report described below |
 | The app bounces in the Dock and quits without a message | Something failed after the launcher chose a Python | Run the launcher in Terminal to see its output, as shown below |
 
 **Approving a verified folder at once.** After you have checked the archive and
