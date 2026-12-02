@@ -47,12 +47,14 @@ class MacGuiLauncherTests(unittest.TestCase):
             )
             yield root, launcher, prefix, environment
 
-    def python(self, path, *, valid=True):
+    def python(self, path, *, valid=True, failure=""):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
             f"#!{sys.executable}\n"
             "import json,os,sys\nfrom pathlib import Path\n"
-            f'if sys.argv[1] == "-c": raise SystemExit({0 if valid else 1})\n'
+            'if sys.argv[1] == "-c":\n'
+            f"    sys.stderr.write({failure!r})\n"
+            f"    raise SystemExit({0 if valid else 1})\n"
             'Path(os.environ["TEST_GUI_ARGV"]).write_text(json.dumps('
             '{"argv":sys.argv[1:],"executable":sys.argv[0],"PATH":os.environ["PATH"]}))\n'
         )
@@ -128,12 +130,104 @@ class MacGuiLauncherTests(unittest.TestCase):
     def test_missing_runtime_and_incomplete_python_check_are_actionable(self):
         with self.fixture() as (_, launcher, prefix, environment):
             result = self.run_launcher(launcher, environment)
-            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.returncode, 4)
             self.assertIn("brew install gtk4 pygobject3", result.stderr)
             self.python(prefix / "bin/python3")
             result = self.run_launcher(launcher, environment, "--python-check")
             self.assertEqual(result.returncode, 2)
             self.assertIn("requires a Python script or option", result.stderr)
+
+    def test_unusable_pythons_are_listed_with_the_error_that_rejected_them(self):
+        with self.fixture() as (_, launcher, prefix, environment):
+            traceback = (
+                "Traceback (most recent call last):\n"
+                '  File "<string>", line 1, in <module>\n'
+                "ModuleNotFoundError: No module named 'gi'\n"
+            )
+            default = prefix / "bin/python3"
+            versioned = prefix / "opt/python@3.14/bin/python3.14"
+            self.python(default, valid=False, failure=traceback)
+            self.python(versioned, valid=False)
+            result = self.run_launcher(launcher, environment, "--print-python")
+            self.assertEqual(result.returncode, 4)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("Checked:", result.stderr)
+            self.assertIn(f"{default}: ModuleNotFoundError: No module named 'gi'", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertIn(f"{versioned}: import failed", result.stderr)
+
+    @unittest.skipIf(
+        any(Path(path).exists() for path in ("/opt/homebrew/bin/brew", "/usr/local/bin/brew")),
+        "A real Homebrew installation is present",
+    )
+    def test_missing_homebrew_has_its_own_status_and_message(self):
+        with self.fixture() as (root, launcher, prefix, environment):
+            (root / "commands/brew").unlink()
+            self.python(prefix / "bin/python3")
+            result = self.run_launcher(launcher, environment, "--print-python")
+            self.assertEqual(result.returncode, 3)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("https://brew.sh", result.stderr)
+            self.assertIn("brew install gtk4 pygobject3", result.stderr)
+
+    def test_diagnose_reports_the_selection_and_never_starts_the_gui(self):
+        with self.fixture() as (root, launcher, prefix, environment):
+            selected = prefix / "bin/python3"
+            self.python(selected)
+            result = self.run_launcher(launcher, environment, "--diagnose")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("DNSProxy macOS desktop launcher report", result.stdout)
+            self.assertIn(f"Launcher: {launcher.parent.resolve()}/dnsp-gui-macos", result.stdout)
+            self.assertIn(f"Homebrew: {root / 'commands/brew'} (prefix {prefix})", result.stdout)
+            self.assertIn(f"GTK Python: {selected}", result.stdout)
+            self.assertFalse((root / "argv.json").exists())
+
+    def test_diagnose_still_reports_when_no_runtime_is_usable(self):
+        with self.fixture() as (_, launcher, prefix, environment):
+            python = prefix / "bin/python3"
+            self.python(python, valid=False, failure="ImportError: dlopen failed\n")
+            result = self.run_launcher(launcher, environment, "--diagnose")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("GTK Python: none; run: brew install gtk4 pygobject3", result.stdout)
+            self.assertIn(f"{python}: ImportError: dlopen failed", result.stdout)
+
+    def test_diagnose_describes_a_quarantined_app_with_a_broken_seal(self):
+        with self.fixture() as (root, _, prefix, environment):
+            gui = root / "Applications/DNSProxy.app/Contents/Resources/gui"
+            gui.mkdir(parents=True)
+            launcher = gui / "dnsp-gui-macos"
+            shutil.copyfile(LAUNCHER, launcher)
+            helper = root / "Applications/DNSProxy.app/Contents/Helpers/dnsp-modern"
+            helper.parent.mkdir(parents=True)
+            helper.write_text("#!/bin/sh\necho 'dnsp-modern 9.9.9'\n")
+            helper.chmod(0o755)
+            for name, body in (
+                ("xattr", "exit 0"),
+                ("codesign", "echo 'a sealed resource is missing or invalid' >&2; exit 1"),
+            ):
+                fake = root / "commands" / name
+                fake.write_text(f"#!/bin/sh\n{body}\n")
+                fake.chmod(0o755)
+            self.python(prefix / "bin/python3")
+            result = self.run_launcher(launcher, environment, "--diagnose")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("DNSProxy.app\n", result.stdout)
+            self.assertIn("Bundle seal: FAILED (a sealed resource is missing or invalid)", result.stdout)
+            self.assertIn("Download quarantine: present", result.stdout)
+            self.assertIn("Resolver: dnsp-modern 9.9.9", result.stdout)
+
+    def test_diagnose_flags_a_gatekeeper_translocated_app(self):
+        with self.fixture() as (root, _, prefix, environment):
+            app = root / "AppTranslocation/0000-ABCD/d/DNSProxy.app"
+            gui = app / "Contents/Resources/gui"
+            gui.mkdir(parents=True)
+            launcher = gui / "dnsp-gui-macos"
+            shutil.copyfile(LAUNCHER, launcher)
+            self.python(prefix / "bin/python3")
+            result = self.run_launcher(launcher, environment, "--diagnose")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("randomized read-only copy", result.stdout)
+            self.assertIn("Resolver: not found next to the launcher", result.stdout)
 
     def test_non_macos_diagnostic_does_not_launch_a_runtime(self):
         with self.fixture() as (root, launcher, prefix, environment):

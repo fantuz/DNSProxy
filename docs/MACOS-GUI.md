@@ -39,7 +39,11 @@ The launcher finds Homebrew on PATH or in its usual Intel/Apple Silicon
 locations, then selects a Homebrew Python able to import GTK 4, PyGObject and
 Cairo. It does not replace system Python or change the user's global PATH.
 If no compatible runtime is found, the launcher displays the dependency-install
-command.
+command. DNSProxy.app tells you whether Homebrew is missing (launcher status 3)
+or Homebrew has no Python that can load GTK 4 (status 4), lists the interpreters
+it rejected and why, and offers to copy `brew install gtk4 pygobject3`.
+`dnsp-gui-macos --diagnose` prints a report for a bug report; see
+[If the app or a launcher will not open](MACOS.md#if-the-app-or-a-launcher-will-not-open).
 Use a native Homebrew interpreter for the Mac's processor. With an Intel Python
 translated by Rosetta on Apple Silicon, CPU time and process uptime are shown
 as unavailable because the native clock conversion cannot be verified. Traffic,

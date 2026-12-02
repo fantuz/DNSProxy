@@ -41,6 +41,8 @@ approval. A managed Mac may reserve this decision for its administrator.
 [Apple’s Open Anyway steps](https://support.apple.com/en-us/102445#openanyway) · [Full Apple guide to download alerts](https://support.apple.com/en-us/102445)
 
 For a damaged-file or malware alert, stop and verify a fresh official download.
+If an app or launcher still will not open, see
+[If the app or a launcher will not open](#if-the-app-or-a-launcher-will-not-open).
 
 For the console resolver, double-click **Start-DNSProxy.command** in the extracted folder,
 or run it in Terminal. It listens on **127.0.0.1:5053** and **[::1]:5053**, using
@@ -63,6 +65,47 @@ tested on both architectures. HTTP/3 is not guaranteed by these packages.
 `BUILD-INFO.txt` records the source commit, architecture and build environment.
 It also records the compiler profile and flags. Each executable contains only
 its advertised native architecture; the build rejects Rosetta-translated shells.
+
+## If the app or a launcher will not open
+
+Match what you see. Each row assumes you verified the archive as described above.
+
+| What you see | Why | What to do |
+| --- | --- | --- |
+| An alert that Apple cannot verify or check **DNSProxy**, **dnsp-modern**, **dnsp-macos** or a `.command` file | The download is ad-hoc signed and not notarized, so Gatekeeper asks you to decide. On macOS 15 and later, Control-click → Open no longer overrides this | Dismiss the alert. Open **System Settings → Privacy & Security**, scroll to **Security**, click **Open Anyway** for the named item and confirm. macOS offers this for about an hour after the blocked attempt |
+| The same alert again for another file in the folder | macOS checks each quarantined file separately, and the app, the resolver and each `.command` file are separate items | Approve each in turn, or follow [Approving a verified folder at once](#approving-a-verified-folder-at-once) |
+| **DNSProxy is damaged and can't be opened** | An incomplete or altered download, or a copy macOS refuses to run | Download again, verify the checksum, then run `codesign --verify --deep --strict --verbose=2 /Applications/DNSProxy.app`. If the check fails, discard the copy. If it passes, the files match their signature and the refusal comes from Gatekeeper policy: report it with the details below |
+| **You can't use this version of the application with this version of macOS**, or the Mac is not supported | macOS older than 15, or the archive for the other processor | Check **About This Mac** and use the matching archive. The packages require macOS 15 or newer |
+| **DNSProxy could not open the desktop monitor** | The desktop screen needs Homebrew's GTK runtime. The alert says whether Homebrew is missing or none of its Pythons can load GTK 4, and **Copy Command** copies `brew install gtk4 pygobject3` | Run the command in Terminal, then open the app again. **Start-DNSProxy.command** runs the resolver without Homebrew |
+| The app bounces in the Dock and quits without a message | Something failed after the launcher chose a Python | Run the launcher in Terminal to see its output, as shown below |
+
+**Approving a verified folder at once.** After you have checked the archive and
+`SHA256SUMS`, you can remove the download quarantine from the extracted folder in
+one step instead of approving each file:
+
+```sh
+xattr -dr com.apple.quarantine /path/to/the/extracted/folder
+```
+
+This switches off macOS's check for every file in that folder, so use it only for
+an archive whose checksum matched the official release. `xattr -l DNSProxy.app`
+lists what macOS recorded for a copy. Copies built on your own Mac are not
+quarantined.
+
+**Collecting details for a report.** Run the launcher from Terminal. Inside the
+app it is `DNSProxy.app/Contents/Resources/gui/dnsp-gui-macos`. In the extracted
+folder it is `gui/dnsp-gui-macos`.
+
+```sh
+/Applications/DNSProxy.app/Contents/Resources/gui/dnsp-gui-macos --diagnose
+```
+
+The report lists the macOS version and processor, whether the app is quarantined
+or running from a randomized Gatekeeper location, whether its signature seal
+verifies, the bundled resolver version, the Homebrew installation, and each
+Homebrew Python with the reason it could not load GTK 4. It contains file
+paths, which can include your user name. Add the exact alert wording and the macOS
+version when you [open an issue](https://github.com/fantuz/DNSProxy/issues).
 
 ## Port 53 and system DNS
 

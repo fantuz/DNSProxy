@@ -1,38 +1,123 @@
 #!/bin/sh
 # Homebrew GTK interpreter selection adapted from entropy-service (MIT),
 # Copyright (c) 2026 Massimiliano Fantuzzi HB9GUS. See LICENSE.
+#
+# Exit status: 0 success; 2 not macOS or bad usage; 3 Homebrew not found;
+# 4 Homebrew found, but none of its Pythons can import GTK 4, PyGObject and Cairo.
+# --diagnose prints a support report and always exits 0.
 set -eu
 if [ "$(uname -s)" != Darwin ]; then
     printf '%s\n' 'This launcher requires macOS; use dnsp-gui.py on Linux/Windows.' >&2
     exit 2
 fi
+install_command='brew install gtk4 pygobject3'
+script_dir=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
+
+diagnose() {
+    printf '%s\n' 'DNSProxy macOS desktop launcher report'
+    if command -v sw_vers >/dev/null 2>&1; then
+        printf 'macOS: %s (%s)\n' "$(sw_vers -productVersion)" "$(sw_vers -buildVersion)"
+    fi
+    translated=
+    if command -v sysctl >/dev/null 2>&1 && [ "$(sysctl -in sysctl.proc_translated 2>/dev/null || true)" = 1 ]; then
+        translated=' (this shell runs under Rosetta)'
+    fi
+    printf 'Processor: %s%s\n' "$(uname -m)" "$translated"
+    printf 'Launcher: %s/%s\n' "$script_dir" "${0##*/}"
+    case "$script_dir" in
+        *.app/Contents/Resources/gui)
+            bundle=${script_dir%/Contents/Resources/gui}
+            resolver=$bundle/Contents/Helpers/dnsp-modern
+            printf 'App: %s\n' "$bundle"
+            case "$bundle" in
+                */AppTranslocation/*) printf '%s\n' 'Location: Gatekeeper is running a randomized read-only copy; move DNSProxy.app to Applications and open it again' ;;
+            esac
+            if command -v codesign >/dev/null 2>&1; then
+                if seal=$(codesign --verify --deep --strict "$bundle" 2>&1); then
+                    printf '%s\n' 'Bundle seal: valid'
+                else
+                    printf 'Bundle seal: FAILED (%s)\n' "$(printf '%s\n' "$seal" | head -n 1)"
+                fi
+            fi
+            quarantine_target=$bundle
+            ;;
+        *)
+            resolver=$script_dir/../dnsp-modern
+            quarantine_target=$script_dir/..
+            ;;
+    esac
+    if command -v xattr >/dev/null 2>&1; then
+        if xattr -p com.apple.quarantine "$quarantine_target" >/dev/null 2>&1; then
+            printf '%s\n' 'Download quarantine: present (macOS checks this copy until it is approved)'
+        else
+            printf '%s\n' 'Download quarantine: absent'
+        fi
+    fi
+    if [ -x "$resolver" ]; then
+        printf 'Resolver: %s\n' "$("$resolver" --version 2>&1 | head -n 1)"
+    else
+        printf '%s\n' 'Resolver: not found next to the launcher'
+    fi
+    if [ -n "$brew" ]; then
+        printf 'Homebrew: %s (prefix %s)\n' "$brew" "$prefix"
+    else
+        printf '%s\n' 'Homebrew: not found; install it from https://brew.sh'
+    fi
+    if [ -n "$selected" ]; then
+        printf 'GTK Python: %s\n' "$selected"
+    else
+        printf 'GTK Python: none; run: %s\n' "$install_command"
+        if [ -n "$tried" ]; then printf 'Checked:%s\n' "$tried"; fi
+    fi
+}
+
 brew=$(command -v brew || true)
 if [ -z "$brew" ]; then
     for candidate in /opt/homebrew/bin/brew /usr/local/bin/brew; do
         if [ -x "$candidate" ]; then brew=$candidate; break; fi
     done
 fi
-if [ -z "$brew" ]; then
-    printf '%s\n' 'Install Homebrew, then: brew install gtk4 pygobject3' >&2
-    exit 2
+prefix=
+selected=
+tried=
+if [ -n "$brew" ]; then
+    prefix=$("$brew" --prefix)
+    for candidate in "$prefix/bin/python3" "$prefix"/opt/python@*/bin/python3.*; do
+        [ -x "$candidate" ] || continue
+        case "${candidate##*/}" in python3|python3.[0-9]|python3.[0-9][0-9]) ;; *) continue ;; esac
+        if failure=$("$candidate" -c 'import gi, cairo; gi.require_version("Gtk", "4.0"); from gi.repository import Gtk' 2>&1); then
+            selected=$candidate
+            break
+        fi
+        # Keep only the last line of the traceback: the error itself, not its call stack.
+        reason=$(printf '%s\n' "$failure" | awk 'NF { line = $0 } END { print line }' | cut -c1-200)
+        tried="$tried
+  $candidate: ${reason:-import failed}"
+    done
 fi
-prefix=$("$brew" --prefix)
-script_dir=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
-for candidate in "$prefix/bin/python3" "$prefix"/opt/python@*/bin/python3.*; do
-    [ -x "$candidate" ] || continue
-    case "${candidate##*/}" in python3|python3.[0-9]|python3.[0-9][0-9]) ;; *) continue ;; esac
-    if "$candidate" -c 'import gi, cairo; gi.require_version("Gtk", "4.0"); from gi.repository import Gtk' >/dev/null 2>&1; then
-        if [ "${1:-}" = --print-python ]; then
-            printf '%s\n' "$candidate"
-            exit 0
-        fi
-        if [ "${1:-}" = --python-check ]; then
-            shift
-            [ "$#" -gt 0 ] || { printf '%s\n' '--python-check requires a Python script or option.' >&2; exit 2; }
-            exec "$candidate" "$@"
-        fi
-        exec "$candidate" "$script_dir/dnsp-gui.py" "$@"
-    fi
-done
-printf '%s\n' 'No Homebrew Python with GTK 4/PyGObject/Cairo found. Run: brew install gtk4 pygobject3' >&2
-exit 2
+
+if [ "${1:-}" = --diagnose ]; then
+    diagnose
+    exit 0
+fi
+if [ -z "$brew" ]; then
+    printf '%s\n' "Homebrew was not found. Install it from https://brew.sh, then run: $install_command" >&2
+    exit 3
+fi
+if [ -z "$selected" ]; then
+    {
+        printf '%s\n' "No Homebrew Python can import GTK 4, PyGObject and Cairo. Run: $install_command"
+        if [ -n "$tried" ]; then printf 'Checked:%s\n' "$tried"; fi
+    } >&2
+    exit 4
+fi
+if [ "${1:-}" = --print-python ]; then
+    printf '%s\n' "$selected"
+    exit 0
+fi
+if [ "${1:-}" = --python-check ]; then
+    shift
+    [ "$#" -gt 0 ] || { printf '%s\n' '--python-check requires a Python script or option.' >&2; exit 2; }
+    exec "$selected" "$@"
+fi
+exec "$selected" "$script_dir/dnsp-gui.py" "$@"
