@@ -1532,11 +1532,12 @@ class Tests(unittest.TestCase):
                 self.assertEqual(counter('upstream_requests'), 2)
                 self.assertEqual(counter('cache_hits'), 2)
 
-                # Exact-key match protects case, flags and EDNS parameters.
+                # QNAME case and the EDNS payload size share one entry, so only the
+                # first of these misses (the single slot held another name).
                 exchange(packet(b'Aged', qtype=28, edns=1232))
-                exchange(packet(b'Aged', qtype=28, edns=1400))
+                exchange(packet(b'aged', qtype=28, edns=1400))
                 exchange(packet(b'aged', qtype=28, edns=1232))
-                self.assertEqual(counter('upstream_requests'), 5)  # One-slot eviction.
+                self.assertEqual(counter('upstream_requests'), 3)
 
                 for label in (b'short-dns', b'short-http'):
                     with self.subTest(expiration=label):
@@ -1607,6 +1608,143 @@ class Tests(unittest.TestCase):
                     proc.wait(timeout=3)
                 log.seek(0)
                 self.assertEqual(proc.returncode, 0, log.read())
+
+    @contextmanager
+    def cache_proxy(self, *args):
+        upstream = HTTP(('127.0.0.1', 0), CacheDoH)
+        threading.Thread(target=upstream.serve_forever, daemon=True).start()
+        self.addCleanup(upstream.server_close)
+        self.addCleanup(upstream.shutdown)
+        port, metrics_port = unused_ports()
+        command = [str(BINARY), '-p', str(port), '-m', str(metrics_port), *args,
+                   '-s', f'http://127.0.0.1:{upstream.server_port}/dns-query']
+        with tempfile.TemporaryFile() as log, spawn_proxy(command, stderr=log) as proc:
+            try:
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and proc.poll() is None:
+                    try:
+                        self.metrics(metrics_port)
+                        break
+                    except OSError:
+                        time.sleep(.02)
+                else:
+                    log.seek(0)
+                    self.fail(f'cache proxy failed to start: {log.read()!r}')
+
+                def exchange(data, tcp=False):
+                    if tcp:
+                        with socket.create_connection(('127.0.0.1', port), timeout=3) as sock:
+                            sock.sendall(self.frame(data))
+                            return self.tcp_frame(sock)
+                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                        sock.settimeout(3)
+                        sock.sendto(data, ('127.0.0.1', port))
+                        return sock.recv(4096)
+
+                def counter(name):
+                    return self.metric(self.metrics(metrics_port), f'dnsp_{name}_total')
+
+                yield exchange, counter, lambda: self.metrics(metrics_port)
+            finally:
+                terminate_proxy(proc)
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=3)
+                log.seek(0)
+                self.assertEqual(proc.returncode, 0, log.read())
+
+    @staticmethod
+    def named(name, ident=0x1234, qtype=1, edns=None):
+        base = query(qtype, edns, ident)
+        return base[:12] + bytes([len(name)]) + name + base[16:]
+
+    def test_answer_cache_canonical_key(self):
+        packet = self.named
+        with self.cache_proxy('--cache-entries', '8') as (exchange, counter, scrape):
+            exchange(packet(b'canon', qtype=28, edns=1232))
+            self.assertEqual(counter('upstream_requests'), 1)
+
+            # Neither the transaction ID, QNAME case nor the EDNS payload size
+            # create a separate entry, over UDP or TCP.
+            variants = (
+                packet(b'canon', ident=0x0101, qtype=28, edns=1232),
+                packet(b'canon', ident=0x0202, qtype=28, edns=512),
+                packet(b'canon', ident=0x0303, qtype=28, edns=4096),
+                packet(b'CaNoN', ident=0x0404, qtype=28, edns=1232),
+            )
+            for tcp in (False, True):
+                for data in variants:
+                    with self.subTest(tcp=tcp, qname=data[12:30]):
+                        reply = exchange(data, tcp=tcp)
+                        self.assertEqual(reply[:2], data[:2])
+                        self.assertEqual(reply[12:question_end(reply)], data[12:question_end(data)],
+                                         'the reply must echo the caller\'s QNAME spelling (0x20)')
+                        self.assertIn(ADDRESS, reply)
+                        self.assertEqual(struct.unpack_from('!H', reply, question_end(reply)+2)[0], 28)
+            self.assertEqual(counter('upstream_requests'), 1)
+            self.assertEqual(counter('cache_hits'), 2*len(variants))
+
+            # Case is restored in every label of a multi-label name, not only the first.
+            mixed = packet(b'cAnOn', qtype=28, edns=1232).replace(b'google', b'GoOgLe').replace(b'\x03com', b'\x03CoM')
+            reply = exchange(mixed)
+            self.assertEqual(reply[12:question_end(reply)], mixed[12:question_end(mixed)])
+            self.assertEqual(counter('upstream_requests'), 1)
+
+            # Anything that changes the reply remains a separate entry.
+            ad = bytearray(packet(b'canon', qtype=28, edns=1232))
+            ad[3] |= 0x20
+            exchange(bytes(ad))
+            self.assertEqual(counter('upstream_requests'), 2, 'AD bit')
+            exchange(packet(b'canon', qtype=28))
+            self.assertEqual(counter('upstream_requests'), 3, 'no OPT record')
+            exchange(packet(b'canon', qtype=1, edns=1232))
+            self.assertEqual(counter('upstream_requests'), 4, 'QTYPE')
+            for data in (bytes(ad), packet(b'canon', qtype=28), packet(b'canon', qtype=1, edns=1232)):
+                exchange(data)
+            self.assertEqual(counter('upstream_requests'), 4)
+
+    def test_answer_cache_two_way_lru(self):
+        packet = self.named
+        # Two entries form a single set, so placement does not depend on the hash.
+        with self.cache_proxy('--cache-entries', '2') as (exchange, counter, scrape):
+            def pause():
+                time.sleep(.02)  # Distinct millisecond timestamps for the LRU order.
+
+            def cached(name):
+                before = counter('upstream_requests')
+                exchange(packet(name)); pause()
+                return counter('upstream_requests') == before
+
+            self.assertFalse(cached(b'way-a'))
+            self.assertFalse(cached(b'way-b'))
+            self.assertEqual(self.metric(scrape(), 'dnsp_cache_entries'), 2)
+            self.assertTrue(cached(b'way-a'), 'a collision must not evict a live neighbour')
+            self.assertTrue(cached(b'way-a'))   # A is now the most recently used.
+            self.assertFalse(cached(b'way-c'))  # Evicts B, the least recently used.
+            self.assertTrue(cached(b'way-a'))   # Hits A, then C: A is now older than C.
+            self.assertTrue(cached(b'way-c'))
+            self.assertFalse(cached(b'way-b'))  # B was evicted; it now displaces A.
+            self.assertTrue(cached(b'way-c'))
+            self.assertTrue(cached(b'way-b'))
+            self.assertFalse(cached(b'way-a'))  # A was the victim.
+
+    def test_answer_cache_odd_capacity(self):
+        packet = self.named
+        # An odd count leaves one single-way set; every entry must stay addressable.
+        with self.cache_proxy('--cache-entries', '3') as (exchange, counter, scrape):
+            names = [b'odd-%d' % i for i in range(40)]
+            for name in names:
+                exchange(packet(name))
+            stats = scrape()
+            self.assertEqual(self.metric(stats, 'dnsp_cache_capacity'), 3)
+            self.assertLessEqual(self.metric(stats, 'dnsp_cache_entries'), 3)
+            self.assertGreaterEqual(self.metric(stats, 'dnsp_cache_entries'), 2)
+            before = counter('upstream_requests')
+            for name in names[-1:]:
+                exchange(packet(name))
+            self.assertEqual(counter('upstream_requests'), before, 'most recent name is cached')
 
     def test_loopback_http_bypasses_ambient_proxy(self):
         # Hold an unused port so the inherited proxy cannot complete a connection.

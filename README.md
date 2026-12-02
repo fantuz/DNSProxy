@@ -56,11 +56,11 @@ by the interface. Monitoring an existing service is read-only. Linux packages,
 bundled Windows desktop installers and a Homebrew-based Mac launcher provide
 the platform-specific distribution formats.
 
-Release **v4.12.4-modern** contains 22 deliverables plus `SHA256SUMS`. These include Linux
+Release **v4.13.0-modern** contains 22 deliverables plus `SHA256SUMS`. These include Linux
 daemon/GUI packages, Windows portable ZIPs, resolver/service and bundled desktop
 setup EXEs, matching desktop-runtime source ZIPs, and native macOS archives with
 the Finder app for the Homebrew-based GUI. Each build records its source revision in
-addition to the version number. See the [4.12.4 release notes](docs/releases/4.12.4.md).
+addition to the version number. See the [4.13.0 release notes](docs/releases/4.13.0.md).
 
 [Windows setup guide](docs/WINDOWS.md)
 · [macOS setup guide](docs/MACOS.md)
@@ -439,8 +439,11 @@ curl -fsS http://127.0.0.1:9153/metrics | grep '^dnsp_cache_'
 
 The cache is disabled by default. It reuses complete positive IN A, AAAA,
 SVCB and HTTPS answers, including CNAME chains, for matching UDP and TCP
-queries. The wire query must match byte for byte apart from the transaction
-ID. An empty EDNS(0) OPT is eligible. EDNS options, DNSSEC DO/CD queries
+queries. Entries are keyed on the question type, the lowercased name, the AD
+flag and whether the query carries an OPT record. The transaction ID, the case
+of the name and the EDNS UDP payload size do not split entries, and a hit
+restores the caller's spelling of the name so 0x20 randomisation still validates.
+An empty EDNS(0) OPT is eligible. EDNS options, DNSSEC DO/CD queries
 and truncated replies use the upstream path.
 
 For these four query types, the cache also accepts direct NXDOMAIN and NODATA
@@ -462,7 +465,9 @@ Expired entries are never served, even during upstream failure.
 [RFC 8484 cache interaction](https://www.rfc-editor.org/rfc/rfc8484.html#section-5.1)
 
 Storage is allocated once, with at most 4 KiB of reply data per slot plus
-metadata. A hash collision replaces the previous entry in that slot. Restarting
+metadata. Slots are grouped in pairs (2-way set-associative): a new entry
+replaces an expired or empty slot in its pair, otherwise the least recently
+used one. Restarting
 the process clears the cache. Hit and miss counts are also in the `SIGUSR1`
 status report. Misses count eligible queries that did not get a cached reply.
 
@@ -636,6 +641,8 @@ before supplying a replacement. See
 
 ## Packages and releases
 
+The [4.13.0 release notes](docs/releases/4.13.0.md) cover parallel DNS-over-TCP pipelining
+with out-of-order replies and the canonical-key, two-way answer cache.
 The [4.12.4 release notes](docs/releases/4.12.4.md) cover trusted blocklist validator
 selection, subtree filtering for binary DNS labels and rejection of partial feeds.
 The [4.12.3 release notes](docs/releases/4.12.3.md) cover CI checkout and release
