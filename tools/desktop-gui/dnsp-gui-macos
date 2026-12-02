@@ -118,6 +118,8 @@ fi
 if [ "${1:-}" = --python-check ]; then
     shift
     [ "$#" -gt 0 ] || { printf '%s\n' '--python-check requires a Python script or option.' >&2; exit 2; }
-    exec "$selected" "$@"
+    exec "$selected" -B "$@"
 fi
-exec "$selected" "$script_dir/dnsp-gui.py" "$@"
+# Homebrew's terminal wrapper also launches from inside the signed app bundle.
+# Match the Finder entry point: bytecode must not alter the sealed resources.
+exec "$selected" -B "$script_dir/dnsp-gui.py" "$@"

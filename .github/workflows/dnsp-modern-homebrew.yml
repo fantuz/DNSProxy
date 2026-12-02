@@ -169,19 +169,22 @@ jobs:
         if: matrix.source == 'pinned' && matrix.arch == 'arm64'
         run: brew audit --strict --formula "$FORMULA"
       - name: Install the optional desktop runtime
-        if: matrix.source == 'checkout'
         run: brew install gtk4 pygobject3
-      - name: Open the installed app and read the launcher report
-        if: matrix.source == 'checkout'
+      - name: Open the installed app and terminal launcher without changing the seal
+        env:
+          SOURCE: ${{ matrix.source }}
         run: |
           set -euo pipefail
           prefix=$(brew --prefix "$FORMULA")
           app="$prefix/libexec/DNSProxy.app"
-          report=$("$app/Contents/Resources/gui/dnsp-gui-macos" --diagnose)
-          printf '%s\n' "$report"
-          grep -q '^Bundle seal: valid$' <<< "$report"
-          grep -q '^Download quarantine: absent$' <<< "$report"
-          grep -q '^GTK Python: /' <<< "$report"
+          # Previously published releases do not yet have --diagnose.
+          if [[ "$SOURCE" == checkout ]]; then
+            report=$("$app/Contents/Resources/gui/dnsp-gui-macos" --diagnose)
+            printf '%s\n' "$report"
+            grep -q '^Bundle seal: valid$' <<< "$report"
+            grep -q '^Download quarantine: absent$' <<< "$report"
+            grep -q '^GTK Python: /' <<< "$report"
+          fi
           # LaunchServices opens the app from the Cellar as Finder does.
           out="$RUNNER_TEMP/app-stdout" err="$RUNNER_TEMP/app-stderr"
           /usr/bin/open -n -W --stdout "$out" --stderr "$err" "$app" --args --help

@@ -86,7 +86,7 @@ class MacGuiLauncherTests(unittest.TestCase):
             record = json.loads((root / "argv.json").read_text())
             self.assertEqual(
                 record["argv"],
-                [str((launcher.parent / "dnsp-gui.py").resolve()), *arguments],
+                ["-B", str((launcher.parent / "dnsp-gui.py").resolve()), *arguments],
             )
             self.assertEqual(record["PATH"], environment["PATH"])
 
@@ -112,8 +112,65 @@ class MacGuiLauncherTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(
-                json.loads((root / "argv.json").read_text())["argv"], arguments
+                json.loads((root / "argv.json").read_text())["argv"],
+                ["-B", *arguments],
             )
+
+    def test_terminal_launches_leave_app_resources_unchanged(self):
+        for python_check in (False, True):
+            with (
+                self.subTest(python_check=python_check),
+                self.fixture() as (
+                    root,
+                    _,
+                    prefix,
+                    environment,
+                ),
+            ):
+                app = root / "DNSProxy.app"
+                gui = app / "Contents/Resources/gui"
+                gui.mkdir(parents=True)
+                launcher = gui / "dnsp-gui-macos"
+                shutil.copyfile(LAUNCHER, launcher)
+                script = gui / "dnsp-gui.py"
+                script.write_text("from sealed_fixture import VALUE\nprint(VALUE)\n")
+                (gui / "sealed_fixture.py").write_text(
+                    "VALUE = 'desktop module loaded'\n"
+                )
+
+                # Use a real interpreter and imports. Only GTK is stubbed so the
+                # signed-resource invariant can be checked on any POSIX host.
+                (prefix / "bin/python3").symlink_to(sys.executable)
+                runtime = root / "runtime"
+                (runtime / "gi/repository").mkdir(parents=True)
+                (runtime / "gi/__init__.py").write_text(
+                    "def require_version(*args):\n    pass\n"
+                )
+                (runtime / "gi/repository/__init__.py").write_text("Gtk = None\n")
+                (runtime / "cairo.py").write_text("")
+                environment["PYTHONPATH"] = str(runtime)
+                for variable in (
+                    "PYTHONDONTWRITEBYTECODE",
+                    "PYTHONPYCACHEPREFIX",
+                    "PYTHONSAFEPATH",
+                ):
+                    environment.pop(variable, None)
+
+                def resources():
+                    return {
+                        path.relative_to(app).as_posix(): hashlib.sha256(
+                            path.read_bytes()
+                        ).hexdigest()
+                        for path in app.rglob("*")
+                        if path.is_file()
+                    }
+
+                before = resources()
+                arguments = ("--python-check", str(script)) if python_check else ()
+                result = self.run_launcher(launcher, environment, *arguments)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, "desktop module loaded\n")
+                self.assertEqual(resources(), before)
 
     def test_missing_bindings_fall_back_to_a_compatible_versioned_python(self):
         with self.fixture() as (root, launcher, prefix, environment):

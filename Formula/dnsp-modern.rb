@@ -23,8 +23,11 @@ class DnspModern < Formula
     # The service helper installs the resolver beside itself, so they stay together.
     libexec.install build/"dnsp-modern", build/"dnsp-macos", build/"DNSProxy.app"
     bin.install_symlink libexec/"dnsp-modern"
+    # Older pinned launchers lack Python's -B option. Keep their signed resources
+    # read-only too, until the next published release advances the source pin.
     (bin/"dnsp-gui").write_env_script libexec/"DNSProxy.app/Contents/Resources/gui/dnsp-gui-macos",
-                                      DNSP_GUI_BINARY: libexec/"dnsp-modern"
+                                      DNSP_GUI_BINARY: libexec/"dnsp-modern",
+                                      PYTHONDONTWRITEBYTECODE: "1"
 
     system "/usr/bin/codesign", "--verify", "--deep", "--strict", libexec/"DNSProxy.app"
   end
