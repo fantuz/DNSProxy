@@ -152,12 +152,17 @@ class MacGuiLauncherTests(unittest.TestCase):
             self.assertEqual(result.returncode, 4)
             self.assertEqual(result.stdout, "")
             self.assertIn("Checked:", result.stderr)
-            self.assertIn(f"{default}: ModuleNotFoundError: No module named 'gi'", result.stderr)
+            self.assertIn(
+                f"{default}: ModuleNotFoundError: No module named 'gi'", result.stderr
+            )
             self.assertNotIn("Traceback", result.stderr)
             self.assertIn(f"{versioned}: import failed", result.stderr)
 
     @unittest.skipIf(
-        any(Path(path).exists() for path in ("/opt/homebrew/bin/brew", "/usr/local/bin/brew")),
+        any(
+            Path(path).exists()
+            for path in ("/opt/homebrew/bin/brew", "/usr/local/bin/brew")
+        ),
         "A real Homebrew installation is present",
     )
     def test_missing_homebrew_has_its_own_status_and_message(self):
@@ -177,8 +182,12 @@ class MacGuiLauncherTests(unittest.TestCase):
             result = self.run_launcher(launcher, environment, "--diagnose")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("DNSProxy macOS desktop launcher report", result.stdout)
-            self.assertIn(f"Launcher: {launcher.parent.resolve()}/dnsp-gui-macos", result.stdout)
-            self.assertIn(f"Homebrew: {root / 'commands/brew'} (prefix {prefix})", result.stdout)
+            self.assertIn(
+                f"Launcher: {launcher.parent.resolve()}/dnsp-gui-macos", result.stdout
+            )
+            self.assertIn(
+                f"Homebrew: {root / 'commands/brew'} (prefix {prefix})", result.stdout
+            )
             self.assertIn(f"GTK Python: {selected}", result.stdout)
             self.assertFalse((root / "argv.json").exists())
 
@@ -188,7 +197,9 @@ class MacGuiLauncherTests(unittest.TestCase):
             self.python(python, valid=False, failure="ImportError: dlopen failed\n")
             result = self.run_launcher(launcher, environment, "--diagnose")
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("GTK Python: none; run: brew install gtk4 pygobject3", result.stdout)
+            self.assertIn(
+                "GTK Python: none; run: brew install gtk4 pygobject3", result.stdout
+            )
             self.assertIn(f"{python}: ImportError: dlopen failed", result.stdout)
 
     def test_diagnose_describes_a_quarantined_app_with_a_broken_seal(self):
@@ -203,7 +214,10 @@ class MacGuiLauncherTests(unittest.TestCase):
             helper.chmod(0o755)
             for name, body in (
                 ("xattr", "exit 0"),
-                ("codesign", "echo 'a sealed resource is missing or invalid' >&2; exit 1"),
+                (
+                    "codesign",
+                    "echo 'a sealed resource is missing or invalid' >&2; exit 1",
+                ),
             ):
                 fake = root / "commands" / name
                 fake.write_text(f"#!/bin/sh\n{body}\n")
@@ -212,7 +226,10 @@ class MacGuiLauncherTests(unittest.TestCase):
             result = self.run_launcher(launcher, environment, "--diagnose")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("DNSProxy.app\n", result.stdout)
-            self.assertIn("Bundle seal: FAILED (a sealed resource is missing or invalid)", result.stdout)
+            self.assertIn(
+                "Bundle seal: FAILED (a sealed resource is missing or invalid)",
+                result.stdout,
+            )
             self.assertIn("Download quarantine: present", result.stdout)
             self.assertIn("Resolver: dnsp-modern 9.9.9", result.stdout)
 
