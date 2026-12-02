@@ -11,10 +11,13 @@ import sys
 import threading
 import time
 
-from chart import draw as draw_chart, scale_ceiling
-from telemetry import TelemetryWindow, diagnostic_report
+# Direct Python launches must also leave the signed macOS resources unchanged.
+sys.dont_write_bytecode = True
 
-from monitor import (
+from chart import draw as draw_chart, scale_ceiling  # noqa: E402
+from telemetry import TelemetryWindow, diagnostic_report  # noqa: E402
+
+from monitor import (  # noqa: E402
     Collector,
     DEFAULTS,
     DemoCollector,

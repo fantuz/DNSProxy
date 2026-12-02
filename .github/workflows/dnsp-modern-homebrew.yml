@@ -192,3 +192,28 @@ jobs:
           help=$("$prefix/bin/dnsp-gui" --help)
           grep -q -- --metrics-port <<< "$help"
           codesign --verify --deep --strict "$app"
+      - name: Exercise the installed GUI and recheck the app signature
+        # The current acceptance scenarios target this checkout's GUI API.
+        if: matrix.source == 'checkout'
+        env:
+          GDK_BACKEND: macos
+          GSK_RENDERER: cairo
+        run: |
+          set -euo pipefail
+          prefix=$(brew --prefix "$FORMULA")
+          app="$prefix/libexec/DNSProxy.app"
+          export DNSP_GUI_SOURCE="$app/Contents/Resources/gui"
+          failed=0
+          "$prefix/bin/dnsp-gui" --python-check tests/test_gui_native.py \
+            --binary "$app/Contents/Helpers/dnsp-modern" \
+            --artifacts "$RUNNER_TEMP/gui-homebrew-${{ matrix.arch }}" || failed=1
+          codesign --verify --deep --strict "$app" || failed=1
+          exit "$failed"
+      - name: Preserve installed desktop evidence
+        if: always() && matrix.source == 'checkout'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: dnsp-homebrew-gui-evidence-${{ matrix.arch }}
+          path: ${{ runner.temp }}/gui-homebrew-${{ matrix.arch }}/
+          if-no-files-found: warn
+          retention-days: 14

@@ -112,8 +112,11 @@ jobs:
           export DNSP_TEST_BINARY="$portable/DNSProxy.app/Contents/Helpers/dnsp-modern"
           export DNSP_GUI_SOURCE="$portable/DNSProxy.app/Contents/Resources/gui"
           export PYTHONDONTWRITEBYTECODE=1
+          failed=0
           "$portable/gui/dnsp-gui-macos" --python-check tests/test_gui_native.py \
-            --binary "$DNSP_TEST_BINARY" --artifacts "$PWD/dist/gui-native-macos-${{ matrix.arch }}"
+            --binary "$DNSP_TEST_BINARY" --artifacts "$PWD/dist/gui-native-macos-${{ matrix.arch }}" || failed=1
+          codesign --verify --deep --strict "$portable/DNSProxy.app" || failed=1
+          exit "$failed"
       - name: Test the extracted CLI, launchd service and protocols
         env:
           DNSP_REQUIRE_IPV6: '1'

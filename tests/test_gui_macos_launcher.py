@@ -16,6 +16,15 @@ ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = ROOT / "tools/desktop-gui/dnsp-gui-macos"
 
 
+def resource_manifest(app):
+    return {
+        path.relative_to(app).as_posix(): (
+            hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+        )
+        for path in app.rglob("*")
+    }
+
+
 @unittest.skipIf(sys.platform == "win32", "POSIX launcher fixtures")
 class MacGuiLauncherTests(unittest.TestCase):
     @contextmanager
@@ -52,13 +61,35 @@ class MacGuiLauncherTests(unittest.TestCase):
         path.write_text(
             f"#!{sys.executable}\n"
             "import json,os,sys\nfrom pathlib import Path\n"
-            'if sys.argv[1] == "-c":\n'
+            'if sys.argv[1:3] == ["-B", "-c"]:\n'
             f"    sys.stderr.write({failure!r})\n"
             f"    raise SystemExit({0 if valid else 1})\n"
             'Path(os.environ["TEST_GUI_ARGV"]).write_text(json.dumps('
             '{"argv":sys.argv[1:],"executable":sys.argv[0],"PATH":os.environ["PATH"]}))\n'
         )
         path.chmod(0o755)
+
+    def real_python(self, root, prefix, environment, *, gtk_available=True):
+        selected = prefix / "bin/python3"
+        selected.symlink_to(sys.executable)
+        runtime = root / "runtime"
+        (runtime / "gi/repository").mkdir(parents=True)
+        require_version = (
+            "pass" if gtk_available else "raise ValueError('GTK unavailable')"
+        )
+        (runtime / "gi/__init__.py").write_text(
+            f"def require_version(*args):\n    {require_version}\n"
+        )
+        (runtime / "gi/repository/__init__.py").write_text("Gtk = None\n")
+        (runtime / "cairo.py").write_text("")
+        environment["PYTHONPATH"] = str(runtime)
+        for variable in (
+            "PYTHONDONTWRITEBYTECODE",
+            "PYTHONPYCACHEPREFIX",
+            "PYTHONSAFEPATH",
+        ):
+            environment.pop(variable, None)
+        return selected
 
     @staticmethod
     def run_launcher(launcher, environment, *arguments):
@@ -140,37 +171,87 @@ class MacGuiLauncherTests(unittest.TestCase):
 
                 # Use a real interpreter and imports. Only GTK is stubbed so the
                 # signed-resource invariant can be checked on any POSIX host.
-                (prefix / "bin/python3").symlink_to(sys.executable)
-                runtime = root / "runtime"
-                (runtime / "gi/repository").mkdir(parents=True)
-                (runtime / "gi/__init__.py").write_text(
-                    "def require_version(*args):\n    pass\n"
-                )
-                (runtime / "gi/repository/__init__.py").write_text("Gtk = None\n")
-                (runtime / "cairo.py").write_text("")
-                environment["PYTHONPATH"] = str(runtime)
-                for variable in (
-                    "PYTHONDONTWRITEBYTECODE",
-                    "PYTHONPYCACHEPREFIX",
-                    "PYTHONSAFEPATH",
-                ):
-                    environment.pop(variable, None)
-
-                def resources():
-                    return {
-                        path.relative_to(app).as_posix(): hashlib.sha256(
-                            path.read_bytes()
-                        ).hexdigest()
-                        for path in app.rglob("*")
-                        if path.is_file()
-                    }
-
-                before = resources()
+                self.real_python(root, prefix, environment)
+                before = resource_manifest(app)
                 arguments = ("--python-check", str(script)) if python_check else ()
                 result = self.run_launcher(launcher, environment, *arguments)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, "desktop module loaded\n")
-                self.assertEqual(resources(), before)
+                self.assertEqual(resource_manifest(app), before)
+
+    def test_direct_python_help_leaves_actual_app_sources_unchanged(self):
+        with tempfile.TemporaryDirectory(prefix="DNSProxy direct Python ") as temporary:
+            root = Path(temporary)
+            app = root / "DNSProxy.app"
+            gui = app / "Contents/Resources/gui"
+            gui.mkdir(parents=True)
+            for source in LAUNCHER.parent.glob("*.py"):
+                shutil.copyfile(source, gui / source.name)
+            environment = os.environ.copy()
+            for variable in (
+                "PYTHONDONTWRITEBYTECODE",
+                "PYTHONPYCACHEPREFIX",
+                "PYTHONSAFEPATH",
+                "PYTHONPATH",
+            ):
+                environment.pop(variable, None)
+            before = resource_manifest(app)
+            # Deliberately use neither -B nor the shell launcher: even --help
+            # imports real bundled modules before argparse handles the option.
+            result = subprocess.run(
+                [sys.executable, str(gui / "dnsp-gui.py"), "--help"],
+                cwd=root,
+                env=environment,
+                text=True,
+                capture_output=True,
+                timeout=5,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("--metrics-port", result.stdout)
+            self.assertIn("--binary", result.stdout)
+            self.assertEqual(resource_manifest(app), before)
+
+    def test_runtime_probes_do_not_write_a_cache_prefix_inside_the_app(self):
+        for option in ("--print-python", "--diagnose"):
+            for gtk_available in (True, False):
+                with (
+                    self.subTest(option=option, gtk_available=gtk_available),
+                    self.fixture() as (root, _, prefix, environment),
+                ):
+                    app = root / "DNSProxy.app"
+                    gui = app / "Contents/Resources/gui"
+                    gui.mkdir(parents=True)
+                    launcher = gui / "dnsp-gui-macos"
+                    shutil.copyfile(LAUNCHER, launcher)
+                    selected = self.real_python(
+                        root, prefix, environment, gtk_available=gtk_available
+                    )
+                    # An explicitly configured cache prefix can target the app
+                    # even though the probed GTK modules live outside it.
+                    cache = app / "Contents/Resources/python-cache"
+                    environment["PYTHONPYCACHEPREFIX"] = str(cache)
+                    before = resource_manifest(app)
+                    result = self.run_launcher(launcher, environment, option)
+                    expected = (
+                        4 if option == "--print-python" and not gtk_available else 0
+                    )
+                    self.assertEqual(result.returncode, expected, result.stderr)
+                    if option == "--print-python":
+                        self.assertEqual(
+                            result.stdout, str(selected) + "\n" if gtk_available else ""
+                        )
+                    else:
+                        self.assertIn(
+                            "DNSProxy macOS desktop launcher report", result.stdout
+                        )
+                        self.assertIn(
+                            f"GTK Python: {selected}"
+                            if gtk_available
+                            else "GTK Python: none;",
+                            result.stdout,
+                        )
+                    self.assertEqual(resource_manifest(app), before)
+                    self.assertFalse(cache.exists())
 
     def test_missing_bindings_fall_back_to_a_compatible_versioned_python(self):
         with self.fixture() as (root, launcher, prefix, environment):
