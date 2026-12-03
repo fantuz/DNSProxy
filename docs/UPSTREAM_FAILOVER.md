@@ -23,6 +23,13 @@ transport failure, the backup gets the remaining time. A quick primary failure
 leaves more time for the backup. If the primary succeeds, the backup receives
 no query. If the backup fails, the client receives `SERVFAIL`.
 
+With the default 3,000 ms total timeout and 1,500 ms connect timeout, the primary
+gets up to 1,500 ms for the entire first attempt. Establishing a fresh HTTPS
+connection can consume that budget before a DNS response arrives. A larger
+`--doh-timeout-ms` gives the primary more time, within the separate
+`--doh-connect-ms` limit for connection setup, and also increases the
+time a client may wait when both upstreams fail.
+
 Retryable failures include inability to resolve or connect to the primary,
 timeouts, connection resets, incomplete transfers, and HTTP/2 stream or HTTP/3
 transport errors. A completed DNS reply ends the query, including `NXDOMAIN`,
@@ -64,10 +71,16 @@ with a separate ceiling of 16 extra backups. Capacity pressure suppresses a
 new hedge; the primary continues. Coalesced clients still share one logical
 query. No extra thread or per-query timer object is created.
 
-This option trades additional provider traffic and disclosure for the chance
-of reducing slow replies. Use primary and backup resolvers with equivalent
-DNS views, DNSSEC and filtering policies. A fast primary avoids the extra
-request. Measure your actual workload before choosing a delay.
+A sequential retry or a launched hedge can send the full question to both
+operators. Cancelling the losing transfer stops local processing even if the
+other operator has already received the question. Each launched hedge adds an
+upstream request, including when the primary wins.
+
+DNSProxy relies on upstream DNSSEC validation. A complete forwarded reply
+carries the responding resolver's AD flag and DNSSEC records. In a race, that is
+the resolver that returned the first valid reply. Use primary and backup
+resolvers with equivalent DNS views, DNSSEC and filtering policies. The hedge
+counters below show how much extra traffic a delay generates for your workload.
 
 ## Verify the behavior
 

@@ -54,6 +54,16 @@ jobs:
           codesign --verify --deep --strict "$portable/DNSProxy.app"
           codesign --verify --strict "$portable/dnsp-modern"
           codesign --verify --strict "$portable/dnsp-macos"
+          plutil -lint "$portable/DNSProxy.app/Contents/Info.plist"
+          # Keep what a user's Mac sees: an ad-hoc signature that seals the bundle's resources.
+          signature="dist/macos-signature-${{ matrix.arch }}.txt"
+          codesign --display --verbose=4 "$portable/DNSProxy.app" > "$signature" 2>&1
+          cat "$signature"
+          grep -Eq 'Signature=adhoc|\(adhoc' "$signature"
+          if grep -q 'Sealed Resources=none' "$signature"; then
+            echo '::error::The app bundle signature does not seal its resources'
+            exit 1
+          fi
           "$portable/dnsp-modern" --version
       - name: Install protocol fixtures and configure loopback test addresses
         run: |
@@ -65,6 +75,26 @@ jobs:
         run: |
           brew install gtk4 pygobject3
           brew list --versions > dist/macos-gui-runtime.txt
+      - name: Report launcher diagnostics for a clean and a quarantined copy
+        run: |
+          portable="$RUNNER_TEMP/DNSProxy portable bundle"
+          report="dist/macos-launcher-report-${{ matrix.arch }}.txt"
+          clean=$("$portable/DNSProxy.app/Contents/Resources/gui/dnsp-gui-macos" --diagnose)
+          printf '%s\n' "$clean" | tee "$report"
+          grep -q '^Bundle seal: valid$' <<< "$clean"
+          grep -q '^Resolver: dnsp-modern ' <<< "$clean"
+          grep -q '^GTK Python: /' <<< "$clean"
+          grep -q '^Download quarantine: absent$' <<< "$clean"
+          # A browser download carries the quarantine attribute. It must not change the seal.
+          quarantined="$RUNNER_TEMP/DNSProxy quarantined copy"
+          mkdir -p "$quarantined"
+          /usr/bin/ditto "$portable/DNSProxy.app" "$quarantined/DNSProxy.app"
+          xattr -w com.apple.quarantine '0081;00000000;DNSProxy CI;' "$quarantined/DNSProxy.app"
+          flagged=$("$quarantined/DNSProxy.app/Contents/Resources/gui/dnsp-gui-macos" --diagnose)
+          printf '\n%s\n' "$flagged" | tee -a "$report"
+          grep -q '^Download quarantine: present' <<< "$flagged"
+          grep -q '^Bundle seal: valid$' <<< "$flagged"
+          codesign --verify --deep --strict "$quarantined/DNSProxy.app"
       - name: Test the packaged launcher and native GTK interface
         env:
           GDK_BACKEND: macos
@@ -82,8 +112,11 @@ jobs:
           export DNSP_TEST_BINARY="$portable/DNSProxy.app/Contents/Helpers/dnsp-modern"
           export DNSP_GUI_SOURCE="$portable/DNSProxy.app/Contents/Resources/gui"
           export PYTHONDONTWRITEBYTECODE=1
+          failed=0
           "$portable/gui/dnsp-gui-macos" --python-check tests/test_gui_native.py \
-            --binary "$DNSP_TEST_BINARY" --artifacts "$PWD/dist/gui-native-macos-${{ matrix.arch }}"
+            --binary "$DNSP_TEST_BINARY" --artifacts "$PWD/dist/gui-native-macos-${{ matrix.arch }}" || failed=1
+          codesign --verify --deep --strict "$portable/DNSProxy.app" || failed=1
+          exit "$failed"
       - name: Test the extracted CLI, launchd service and protocols
         env:
           DNSP_REQUIRE_IPV6: '1'
@@ -119,6 +152,8 @@ jobs:
           name: dnsp-macos-gui-evidence-${{ matrix.arch }}
           path: |
             dist/macos-gui-runtime.txt
+            dist/macos-signature-${{ matrix.arch }}.txt
+            dist/macos-launcher-report-${{ matrix.arch }}.txt
             dist/gui-native-macos-${{ matrix.arch }}/
             dist/macos-build-${{ matrix.arch }}*.json
             dist/macos-build-${{ matrix.arch }}*.log

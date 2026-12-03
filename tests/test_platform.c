@@ -84,14 +84,23 @@ cleanup:
 static bool scoped_addresses(void) {
     struct sockaddr_storage a={0},b={0};
     struct sockaddr_in6 x={.sin6_family=AF_INET6,.sin6_port=htons(53),.sin6_scope_id=3};
-    inet_pton(AF_INET6,"fe80::1",&x.sin6_addr);
+    if(inet_pton(AF_INET6,"fe80::1",&x.sin6_addr)!=1) return false;
     memcpy(&a,&x,sizeof(x));memcpy(&b,&x,sizeof(x));
     if(!dnsp_same_peer(&a,&b)) return false;
     ((struct sockaddr_in6*)&b)->sin6_scope_id=4;
-    if(dnsp_same_ip(&a,&b)) return false;
-    ((struct sockaddr_in6*)&b)->sin6_scope_id=3;
-    ((struct sockaddr_in6*)&b)->sin6_port=htons(54);
-    return dnsp_same_ip(&a,&b) && !dnsp_same_peer(&a,&b);
+    if(dnsp_same_ip(&a,&b) || dnsp_same_tcp_source(&a,&b)) return false;
+    x.sin6_port=htons(54);
+    memcpy(&b,&x,sizeof(x));
+    if(!dnsp_same_ip(&a,&b) || dnsp_same_peer(&a,&b) || !dnsp_same_tcp_source(&a,&b))
+        return false;
+
+    if(inet_pton(AF_INET6,"fe80::2",&x.sin6_addr)!=1) return false;
+    memcpy(&b,&x,sizeof(x));
+    if(dnsp_same_ip(&a,&b) || !dnsp_same_tcp_source(&a,&b)) return false;
+
+    if(inet_pton(AF_INET6,"fe80:0:0:1::2",&x.sin6_addr)!=1) return false;
+    memcpy(&b,&x,sizeof(x));
+    return !dnsp_same_tcp_source(&a,&b);
 }
 
 static bool ipv6_available(void) {

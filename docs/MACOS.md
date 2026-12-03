@@ -3,7 +3,8 @@
 Native archives from release 4.10.0 onward include an optional
 [Homebrew desktop interface](MACOS-GUI.md), with shared Python source and a Mac
 launcher. The native resolver and service helper do not require Homebrew.
-See the [4.10.0 release notes](releases/4.10.0.md).
+See the [4.10.0 release notes](releases/4.10.0.md). To build on your own Mac
+instead of downloading, see [Install with Homebrew](#install-with-homebrew).
 
 DNSProxy uses the same C resolver on macOS, Linux and Windows. Native packages
 are built separately for **Intel (x86-64)** and **Apple Silicon (arm64)**, with
@@ -24,7 +25,7 @@ filename you downloaded. This example verifies the released Apple Silicon copy.
 For Intel, use the filename ending in `-macos-x86_64.tar.gz`.
 
 ```sh
-archive=dnsp-modern-4.13.0-macos-arm64.tar.gz
+archive=dnsp-modern-4.13.1-macos-arm64.tar.gz
 expected=$(awk -v f="$archive" '$2 == f {print $1}' SHA256SUMS)
 actual=$(shasum -a 256 "$archive") && [ "${actual%% *}" = "$expected" ] && echo "Archive verified"
 ```
@@ -41,6 +42,8 @@ approval. A managed Mac may reserve this decision for its administrator.
 [Apple’s Open Anyway steps](https://support.apple.com/en-us/102445#openanyway) · [Full Apple guide to download alerts](https://support.apple.com/en-us/102445)
 
 For a damaged-file or malware alert, stop and verify a fresh official download.
+If an app or launcher still will not open, see
+[If the app or a launcher will not open](#if-the-app-or-a-launcher-will-not-open).
 
 For the console resolver, double-click **Start-DNSProxy.command** in the extracted folder,
 or run it in Terminal. It listens on **127.0.0.1:5053** and **[::1]:5053**, using
@@ -63,6 +66,100 @@ tested on both architectures. HTTP/3 is not guaranteed by these packages.
 `BUILD-INFO.txt` records the source commit, architecture and build environment.
 It also records the compiler profile and flags. Each executable contains only
 its advertised native architecture; the build rejects Rosetta-translated shells.
+
+## Install with Homebrew
+
+Homebrew builds DNSProxy on your Mac from a published release. Nothing is
+downloaded as a prebuilt app, so no quarantine mark is set and the first-launch
+approval described above does not apply. It needs Apple's Command Line Tools
+(`xcode-select --install`) and macOS 15 or newer.
+
+```sh
+brew tap fantuz/dnsproxy https://github.com/fantuz/DNSProxy
+brew install fantuz/dnsproxy/dnsp-modern
+dnsp-modern -l 127.0.0.1 -p 5053 --bootstrap-address 1.1.1.1
+```
+
+The formula runs `scripts/build-macos.sh` at a release tag and a fixed commit, then
+installs the resolver, the service helper and **DNSProxy.app** into Homebrew's
+`libexec` directory. `dnsp-modern` is linked into your `PATH`. The desktop monitor
+is optional and uses Homebrew's GTK runtime:
+
+```sh
+brew install gtk4 pygobject3
+open "$(brew --prefix dnsp-modern)/libexec/DNSProxy.app"   # or run: dnsp-gui
+```
+
+To keep the resolver running in the background, start it as a Homebrew service:
+
+```sh
+brew services start dnsp-modern
+brew services stop dnsp-modern
+```
+
+It runs as you, not as root, with the settings of **Start-DNSProxy.command**:
+loopback addresses `127.0.0.1` and `::1`, UDP and TCP port **5053**, a 256-entry
+cache, and metrics on port 9090. It starts at login and restarts after a crash. It
+uses an unprivileged port and does not change your Mac's DNS settings. Its log is
+`$(brew --prefix)/var/log/dnsp-modern.log`. For a system service on port 53 with
+reversible DNS configuration, use [Persistent launchd service](#persistent-launchd-service)
+with the packaged archive; the service helper is installed in `libexec` but not
+linked into your `PATH`.
+
+Run `brew update && brew upgrade dnsp-modern` for a newer release. The formula is
+moved to each release after it is published, so it can trail the
+[releases page](https://github.com/fantuz/DNSProxy/releases) by the time it takes to
+merge the pin. `brew uninstall dnsp-modern` removes it.
+
+CI builds the formula from its pinned tag and from each pull request's sources on
+Apple Silicon and Intel, runs its test, and checks the app's signature and that
+nothing is quarantined. The pull request build also opens the installed app through
+LaunchServices, and it starts the background service and probes it. After each release
+a workflow prepares the pin to it as a pull request
+([how it works](GITHUB-MAINTENANCE.md#homebrew-formula-pin)). Maintainers can also
+re-pin by hand with `python3 scripts/homebrew-pin.py pin vX.Y.Z-modern`.
+
+## If the app or a launcher will not open
+
+Match what you see. Each row assumes you verified the archive as described above.
+
+| What you see | Why | What to do |
+| --- | --- | --- |
+| An alert that Apple cannot verify or check **DNSProxy**, **dnsp-modern**, **dnsp-macos** or a `.command` file | The download is ad-hoc signed and not notarized, so Gatekeeper asks you to decide. On macOS 15 and later, Control-click → Open no longer overrides this | Dismiss the alert. Open **System Settings → Privacy & Security**, scroll to **Security**, click **Open Anyway** for the named item and confirm. macOS offers this for about an hour after the blocked attempt |
+| The same alert again for another file in the folder | macOS checks each quarantined file separately, and the app, the resolver and each `.command` file are separate items | Approve each in turn, or follow [Approving a verified folder at once](#approving-a-verified-folder-at-once) |
+| **DNSProxy is damaged and can't be opened** | An incomplete or altered download, or a copy macOS refuses to run | Download again, verify the checksum, then run `codesign --verify --deep --strict --verbose=2 /Applications/DNSProxy.app`. If the check fails, discard the copy. If it passes, the files match their signature and the refusal comes from Gatekeeper policy: report it with the details below |
+| **You can't use this version of the application with this version of macOS**, or the Mac is not supported | macOS older than 15, or the archive for the other processor | Check **About This Mac** and use the matching archive. The packages require macOS 15 or newer |
+| **DNSProxy could not open the desktop monitor** | The desktop screen needs Homebrew's GTK runtime. The alert says whether Homebrew is missing or none of its Pythons can load GTK 4, and **Copy Command** copies `brew install gtk4 pygobject3` | Run the command in Terminal, then open the app again. **Start-DNSProxy.command** runs the resolver without Homebrew |
+| You installed with Homebrew and the app does not open | A Homebrew build is not quarantined, so Gatekeeper's first-launch alerts do not apply. The usual cause is the missing GTK runtime | Run `brew install gtk4 pygobject3`, then `dnsp-gui` in Terminal to see its output. From release 4.13.1, `dnsp-gui --diagnose` prints the report described below |
+| The app bounces in the Dock and quits without a message | Something failed after the launcher chose a Python | Run the launcher in Terminal to see its output, as shown below |
+
+**Approving a verified folder at once.** After you have checked the archive and
+`SHA256SUMS`, you can remove the download quarantine from the extracted folder in
+one step instead of approving each file:
+
+```sh
+xattr -dr com.apple.quarantine /path/to/the/extracted/folder
+```
+
+This switches off macOS's check for every file in that folder, so use it only for
+an archive whose checksum matched the official release. `xattr -l DNSProxy.app`
+lists what macOS recorded for a copy. Copies built on your own Mac are not
+quarantined.
+
+**Collecting details for a report.** Run the launcher from Terminal. Inside the
+app it is `DNSProxy.app/Contents/Resources/gui/dnsp-gui-macos`. In the extracted
+folder it is `gui/dnsp-gui-macos`.
+
+```sh
+/Applications/DNSProxy.app/Contents/Resources/gui/dnsp-gui-macos --diagnose
+```
+
+The report lists the macOS version and processor, whether the app is quarantined
+or running from a randomized Gatekeeper location, whether its signature seal
+verifies, the bundled resolver version, the Homebrew installation, and each
+Homebrew Python with the reason it could not load GTK 4. It contains file
+paths, which can include your user name. Add the exact alert wording and the macOS
+version when you [open an issue](https://github.com/fantuz/DNSProxy/issues).
 
 ## Port 53 and system DNS
 

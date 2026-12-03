@@ -25,3 +25,8 @@ DNSProxy on macOS 15 or newer
 
    For a damaged or malware warning, stop and recheck the official download and
    checksum. Report a persistent warning through the project's security policy.
+
+4. If DNSProxy.app does not open, or opens and reports a missing desktop runtime,
+   run this in Terminal and include its output in a bug report:
+   DNSProxy.app/Contents/Resources/gui/dnsp-gui-macos --diagnose
+   MACOS.md lists each message with its cause and fix.

@@ -23,6 +23,29 @@ template and branch rules directly when assessing this project.
 [Contributing](../CONTRIBUTING.md) ·
 [GitHub community metrics](https://docs.github.com/en/rest/metrics/community)
 
+## Homebrew formula pin
+
+`Formula/dnsp-modern.rb` builds one published release from its tag and a fixed
+commit. After each successful run of the main workflow on `master`, the
+[Homebrew pin workflow](../.github/workflows/dnsp-modern-homebrew-pin.yml) asks
+GitHub for the newest published, non-draft release whose assets are all
+uploaded, checks that its tag names a commit on `master` whose `VERSION`
+matches, and pushes one formula-only commit to `automation/homebrew-vX.Y.Z-modern`.
+It never writes to `master`, because the ruleset requires `DNSProxy PR checks`.
+GitHub requires a maintainer to approve workflow runs when the default
+`GITHUB_TOKEN` creates or updates a pull request. A personal or app token lets
+those runs start automatically; see
+[GitHub's workflow-token behavior](https://docs.github.com/en/actions/concepts/security/github_token#when-github_token-triggers-workflow-runs).
+
+| Secret `HOMEBREW_PIN_TOKEN` | Result |
+| --- | --- |
+| Not set | The run summary links to a ready pull request from the pin branch. Open it yourself; its checks include the `homebrew` job, which builds the formula on Apple Silicon and Intel. If automation later refreshes that open pull request, a maintainer must select **Approve workflows to run** for its new head |
+| A fine-grained token or app token with **Contents** and **Pull requests** write access | The workflow uses this token for both branch pushes and pull request creation, so checks start automatically for new pull requests and later refreshes. It asks GitHub to merge the pull request when checks pass. This needs **Allow auto-merge** in the repository settings |
+
+Merging the pin runs the workflow again, which finds the formula up to date and
+deletes the branch. **Run workflow** on `master` does the same reconciliation on
+demand. `python3 scripts/homebrew-pin.py check` reports a pinned tag that has moved.
+
 ## Controls as the project grows
 
 | Scale | What to check | Where the maintainer acts |

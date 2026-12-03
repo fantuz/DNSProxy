@@ -56,11 +56,11 @@ by the interface. Monitoring an existing service is read-only. Linux packages,
 bundled Windows desktop installers and a Homebrew-based Mac launcher provide
 the platform-specific distribution formats.
 
-Release **v4.13.0-modern** contains 22 deliverables plus `SHA256SUMS`. These include Linux
+Release **v4.13.1-modern** contains 22 deliverables plus `SHA256SUMS`. These include Linux
 daemon/GUI packages, Windows portable ZIPs, resolver/service and bundled desktop
 setup EXEs, matching desktop-runtime source ZIPs, and native macOS archives with
 the Finder app for the Homebrew-based GUI. Each build records its source revision in
-addition to the version number. See the [4.13.0 release notes](docs/releases/4.13.0.md).
+addition to the version number. See the [4.13.1 release notes](docs/releases/4.13.1.md).
 
 [Windows setup guide](docs/WINDOWS.md)
 · [macOS setup guide](docs/MACOS.md)
@@ -92,6 +92,9 @@ archive and try opening it once, an unidentified-developer alert can be
 approved for that item in **System Settings → Privacy & Security → Open Anyway
 → Open**. Managed Macs may require administrator approval.
 [Verify a Mac download and open it](docs/MACOS.md#download-and-start)
+To avoid the approval, [build it with Homebrew](docs/MACOS.md#install-with-homebrew):
+`brew tap fantuz/dnsproxy https://github.com/fantuz/DNSProxy` and
+`brew install fantuz/dnsproxy/dnsp-modern`.
 
 This project grew out of DNS transport and privacy experiments dating to roughly
 2009–2010 and work surrounding [RFC 8484](https://www.rfc-editor.org/rfc/rfc8484).
@@ -277,7 +280,7 @@ Run `./dnsp-modern --help` for the options available in your build.
 | `--ca-file PEM` | CA certificate bundle for upstream TLS verification | libcurl's default CA bundle |
 | `--upstream-http MODE` | `auto` for HTTP/2 with HTTP/1.1 fallback, or `prefer-h3` for HTTP/3 with TCP fallback | `auto` |
 | `--max-host-connections N` | Maximum upstream connections per host, 1–16 | `8` |
-| `--tcp-max-per-source N` | Maximum concurrent DNS/TCP connections per source address, 1–128 | `32` |
+| `--tcp-max-per-source N` | Maximum concurrent DNS/TCP connections per IPv4 address or IPv6 /64, 1–128 | `32` |
 | `--tcp-idle-ms MS` | How long a TCP session can wait idle for its next query, 100–600000 ms | `15000` |
 | `--tcp-io-ms MS` | Separate deadlines to read a TCP request frame and write a response frame, 100–600000 ms | `15000` |
 | `--doh-connect-ms MS` | Deadline for the upstream connection phase, 100–60000 ms | `1500` |
@@ -407,7 +410,8 @@ flowchart LR
   of request order ([RFC 7766](https://www.rfc-editor.org/rfc/rfc7766#section-6.2.1.1));
   clients match them by ID. A query that reuses the ID of one still outstanding
   waits for it, so such clients stay in order. DNS/TCP has 128
-  connection slots. Set `--tcp-max-per-source` for clients sharing an address.
+  connection slots. Set `--tcp-max-per-source` for clients sharing an IPv4 address
+  or IPv6 /64.
   With 96 or more open connections, the idle timeout is capped at 3 seconds.
   Partial frame reads and response writes keep their separate I/O deadlines.
 
@@ -641,6 +645,8 @@ before supplying a replacement. See
 
 ## Packages and releases
 
+The [4.13.1 release notes](docs/releases/4.13.1.md) cover macOS launch diagnostics,
+signed app integrity, Homebrew installation and release pinning.
 The [4.13.0 release notes](docs/releases/4.13.0.md) cover parallel DNS-over-TCP pipelining
 with out-of-order replies and the canonical-key, two-way answer cache.
 The [4.12.4 release notes](docs/releases/4.12.4.md) cover trusted blocklist validator
@@ -690,7 +696,7 @@ builds, and manual release recovery.
 
 ## IPv4 and IPv6 listeners
 
-The same C resolver supports native UDP/TCP listeners on Windows and Linux.
+The same C resolver supports native UDP/TCP listeners on Linux, macOS and Windows.
 Repeat `-l` for up to eight numeric addresses, sharing one DNS port and cache:
 
 ```sh
@@ -705,9 +711,10 @@ and require appropriate network access controls. Link-local IPv6 addresses need
 an interface scope, for example `fe80::1%eth0` or a numeric interface index.
 UDP replies preserve the receiving local address and IPv6 interface scope.
 Non-jumbo UDP input limits are 65,507 bytes on IPv4 and 65,527 bytes on IPv6.
-TCP source limits distinguish address families and scoped IPv6 addresses.
-Metrics remain on IPv4 loopback; DNS records and upstream transports are
-independent of the listener family.
+TCP connection limits apply per IPv4 source address and per IPv6 /64. Link-local
+IPv6 prefixes on different interfaces count separately. Metrics listen on
+`127.0.0.1`. DNS records and upstream transports are independent of the listener
+family.
 
 ## Desktop validation scope
 

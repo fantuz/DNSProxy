@@ -2047,7 +2047,7 @@ static void accept_tcp(dnsp_socket_t server,bool is_metrics) {
             for(size_t j=0;j<MAX_CLIENTS;j++) {
                 if(clients[j].fd==DNSP_BAD_SOCKET) {
                     if(slot==MAX_CLIENTS) slot=j;
-                } else if(dnsp_same_ip(&clients[j].source,&peer)) from_source++;
+                } else if(dnsp_same_tcp_source(&clients[j].source,&peer)) from_source++;
             }
             if(from_source>=tcp_max_per_source) {
                 metrics.tcp_rejected_source++;
@@ -2167,7 +2167,7 @@ static void usage(FILE *stream,const char *program) {
             "  --ca-file PEM                CA bundle for upstream TLS verification\n"
             "  --upstream-http MODE          auto (default) or prefer-h3 (HTTPS with fallback)\n"
             "  --max-host-connections N     Upstream connections, 1..16 (default 8)\n"
-            "  --tcp-max-per-source N       TCP connections per source address, 1..%d (default %d)\n"
+            "  --tcp-max-per-source N       TCP connections per IPv4 address or IPv6 /64, 1..%d (default %d)\n"
             "  --tcp-idle-ms MS             Idle TCP session, %d..%d (default %d)\n"
             "  --tcp-io-ms MS               TCP frame read/write deadline, %d..%d (default %d)\n"
             "  --doh-connect-ms MS          Upstream connection deadline, %d..%d (default %d)\n"
