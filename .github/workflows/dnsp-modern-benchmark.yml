@@ -66,7 +66,7 @@ jobs:
           .bench-venv/bin/python bench/bench_policy.py --binary "$PWD/dnsp-modern" \
             --baseline-binary "$baseline/dnsp-modern" --baseline-commit "$POLICY_BASE_SHA" \
             --output dist/bench-ci-policy.json
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: dnsp-modern-benchmark-smoke
@@ -98,7 +98,7 @@ jobs:
             --systemd-resolved /usr/lib/systemd/systemd-resolved --workloads miss hit --clients 1 8 32 \
             --runs 3 --warmup 0.5 --duration 3 --delay-ms 1 --output dist/system-resolver-comparison
           cat dist/system-resolver-comparison/summary.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: doh-system-resolver-comparison
@@ -149,7 +149,7 @@ jobs:
             dnsp-modern-h3-ci sh bench/netem.sh --isolated 5ms 0.5% /opt/bench/bin/python \
             --protocol h2-h3 --concurrency 16 --warmup 0.6 --duration 2 \
             --output /results/bench-ci-h2-h3-netem.json
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: dnsp-modern-h2-h3-netem
