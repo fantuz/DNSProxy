@@ -166,7 +166,9 @@ jobs:
           fi
       - name: Audit the formula
         # The checkout copy points at a local tarball, so only the published recipe is audited.
-        if: matrix.source == 'pinned' && matrix.arch == 'arm64'
+        # The audit does not depend on the architecture, so it runs on the Intel leg, whose
+        # runners are available when Apple Silicon capacity is not.
+        if: matrix.source == 'pinned' && matrix.arch == 'x86_64'
         run: brew audit --strict --formula "$FORMULA"
       - name: Install the optional desktop runtime
         run: brew install gtk4 pygobject3
