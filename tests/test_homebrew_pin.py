@@ -37,6 +37,8 @@ class ReleaseRepository(unittest.TestCase):
         self.repo.mkdir()
         git("init", "--quiet", "--initial-branch=master", cwd=self.repo)
         self.text = FORMULA.read_text()
+        # Keep the fake releases independent of the live formula version.
+        self.text = self.formula("v4.12.0-modern", "0" * 40)
 
     def release(self, tag, version, *, annotated=False):
         (self.repo / "VERSION").write_text(version + "\n")
