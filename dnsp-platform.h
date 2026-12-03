@@ -78,6 +78,17 @@ static inline bool dnsp_same_ip(const struct sockaddr_storage *a,const struct so
     }
     return false;
 }
+/* Group TCP connections by IPv6 /64 while keeping interface scopes separate. */
+static inline bool dnsp_same_tcp_source(const struct sockaddr_storage *a,
+                                        const struct sockaddr_storage *b) {
+    if (a->ss_family != AF_INET6 || b->ss_family != AF_INET6)
+        return dnsp_same_ip(a, b);
+
+    const struct sockaddr_in6 *x = (const struct sockaddr_in6 *)a;
+    const struct sockaddr_in6 *y = (const struct sockaddr_in6 *)b;
+    return x->sin6_scope_id == y->sin6_scope_id &&
+           memcmp(x->sin6_addr.s6_addr, y->sin6_addr.s6_addr, 8) == 0;
+}
 static inline bool dnsp_same_peer(const struct sockaddr_storage *a,const struct sockaddr_storage *b) {
     if(!dnsp_same_ip(a,b)) return false;
     return a->ss_family==AF_INET ? ((const struct sockaddr_in*)a)->sin_port==((const struct sockaddr_in*)b)->sin_port
