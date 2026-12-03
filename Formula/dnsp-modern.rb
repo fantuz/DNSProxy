@@ -26,7 +26,7 @@ class DnspModern < Formula
     # Older pinned launchers lack Python's -B option. Keep their signed resources
     # read-only too, until the next published release advances the source pin.
     (bin/"dnsp-gui").write_env_script libexec/"DNSProxy.app/Contents/Resources/gui/dnsp-gui-macos",
-                                      DNSP_GUI_BINARY: libexec/"dnsp-modern",
+                                      DNSP_GUI_BINARY:         libexec/"dnsp-modern",
                                       PYTHONDONTWRITEBYTECODE: "1"
 
     system "/usr/bin/codesign", "--verify", "--deep", "--strict", libexec/"DNSProxy.app"
@@ -81,7 +81,7 @@ class DnspModern < Formula
       40.times do
         UDPSocket.open do |socket|
           socket.send query, 0, "127.0.0.1", port
-          reply, = socket.recvfrom(512) if IO.select([socket], nil, nil, 0.25)
+          reply, = socket.recvfrom(512) if socket.wait_readable(0.25)
         end
         break if reply
       rescue Errno::ECONNREFUSED
