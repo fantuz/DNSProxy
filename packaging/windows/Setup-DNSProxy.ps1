@@ -99,6 +99,28 @@ function Resume-OwnedService {
     }
 }
 
+function Assert-ResolverFilesReplaceable([string]$Manifest) {
+    # The resolver may still have these images mapped. Probe read/delete
+    # sharing without writing, deleting, or asking holders to close. Limit it
+    # to the resolver EXE and the root-level DLLs from the installed bundle.
+    Assert-RegularPath $Manifest
+    $rights = [Security.AccessControl.FileSystemRights]::ReadData -bor [Security.AccessControl.FileSystemRights]::Delete
+    $sharing = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+    foreach ($line in Get-Content -LiteralPath $Manifest -Encoding UTF8) {
+        if ($line -notmatch '^[a-f0-9]{64}  (dnsp-modern\.exe|[a-z0-9_.+-]+\.dll)$') { continue }
+        $name = $Matches[1]
+        $path = Join-Path $bin $name
+        Assert-RegularPath $path
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+        try {
+            $probe = [IO.FileStream]::new($path, [IO.FileMode]::Open, $rights, $sharing, 4096, [IO.FileOptions]::None)
+            $probe.Dispose()
+        } catch {
+            throw "Cannot replace the installed resolver file '$name'. Close the program using it or check its permissions, then retry Setup. $($_.Exception.GetBaseException().Message)"
+        }
+    }
+}
+
 function Remove-ObsoleteBundleFiles {
     $previous = "$ConfigFile.previous"
     if (-not (Test-Path -LiteralPath $previous)) { return }
@@ -143,8 +165,10 @@ try {
         }
         if ($record -and -not $options.Enabled) { throw 'Keep the existing service selected. To remove it, uninstall DNSProxy through Windows Apps.' }
         if (-not $record -and $options.Enabled) { Assert-FreeListeners $options.Arguments }
-        if (Test-Path -LiteralPath (Join-Path $bin 'SHA256SUMS')) {
-            Copy-Item -LiteralPath (Join-Path $bin 'SHA256SUMS') -Destination "$ConfigFile.previous"
+        $manifest = Join-Path $bin 'SHA256SUMS'
+        if (Test-Path -LiteralPath $manifest) {
+            if ($record) { Assert-ResolverFilesReplaceable $manifest }
+            Copy-Item -LiteralPath $manifest -Destination "$ConfigFile.previous"
         }
         if ($record) {
             $controller = Get-Service DNSProxy

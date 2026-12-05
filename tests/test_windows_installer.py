@@ -55,6 +55,28 @@ class InstallerTests(unittest.TestCase):
                                 capture_output=True, timeout=150, env=self.environment | (environment or {}))
         details = log.read_text(encoding='utf-8-sig', errors='replace') if log.exists() else repr(result)
         self.assertEqual(result.returncode == 0, succeeds, details)
+        return details
+
+    @contextmanager
+    def deny_replacement(self, path):
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                      wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        kernel.CreateFileW.restype = wintypes.HANDLE
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel.CloseHandle.restype = wintypes.BOOL
+        # Permit readers/writers but not delete sharing. The service can keep
+        # serving from the DLL already mapped into its process.
+        handle = kernel.CreateFileW(str(path), 0x80000000, 0x3, None, 3, 0x80, None)
+        if handle == ctypes.c_void_p(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            yield
+        finally:
+            if not kernel.CloseHandle(handle):
+                raise ctypes.WinError(ctypes.get_last_error())
 
     def service(self):
         text = self.ps("Get-CimInstance Win32_Service -Filter \"Name='DNSProxy'\" | "
@@ -322,7 +344,27 @@ class InstallerTests(unittest.TestCase):
                         obsolete.write_bytes(b'old installer-owned file')
                         with (self.app / 'bin/SHA256SUMS').open('a') as manifest:
                             manifest.write(hashlib.sha256(obsolete.read_bytes()).hexdigest() + '  ' + obsolete.name + '\n')
-                        # Upgrade retains the existing configuration rather than adopting defaults.
+                        # Exercise the real installer with an open dependency,
+                        # not a locked setup-owned service executable or a killed process.
+                        libraries = sorted((self.app / 'bin').glob('libcurl*.dll'))
+                        self.assertTrue(libraries, 'Expected a bundled libcurl DLL')
+                        library = libraries[0]
+                        before_hash = hashlib.sha256(library.read_bytes()).digest()
+                        adapter_dns = ('Get-DnsClientServerAddress | Sort-Object InterfaceIndex,AddressFamily | '
+                                       'Select-Object InterfaceIndex,AddressFamily,ServerAddresses | ConvertTo-Json -Depth 4')
+                        dns_before = json.loads(self.ps(adapter_dns).stdout)
+                        with self.deny_replacement(library):
+                            details = self.invoke(self.installer, '/SERVICE=1', succeeds=False)
+                            self.assertIn(f"Cannot replace the installed resolver file '{library.name}'", details)
+                            self.assertEqual(self.service(), service)
+                            self.assert_dns(port)
+                            self.assertEqual(hashlib.sha256(library.read_bytes()).digest(), before_hash)
+                            self.assertTrue(obsolete.is_file())
+                            self.assertFalse((self.state / 'setup-resume.json').exists())
+                            self.assertEqual(
+                                json.loads((self.state / 'installation.json').read_text(encoding='utf-8-sig')), record)
+                            self.assertEqual(json.loads(self.ps(adapter_dns).stdout), dns_before)
+                        # Retry retains the existing configuration rather than adopting defaults.
                         self.invoke(self.installer, '/SERVICE=1')
                         self.assertEqual(self.service()['StartMode'], 'Manual')
                         self.assertNotEqual(self.service()['ProcessId'], service['ProcessId'])
