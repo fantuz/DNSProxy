@@ -202,7 +202,7 @@ class DoH(http.server.BaseHTTPRequestHandler):
             time.sleep(0.7)
         label = data[13:13+data[12]] if end>12 else b''
         if label in (b'coalesce', b'coalesce-fail', b'coalesce-nostore'):
-            self.server.coalesce_gate.wait(5)
+            self.server.coalesce_gate.wait(getattr(self.server, 'coalesce_gate_timeout', 5))
         status = 502 if label == b'coalesce-fail' else {65009: 502, 65017: 201}.get(typ, 200)
         # Packet-format tests compare exact wire TTLs. CacheDoH supplies Date
         # explicitly when a test needs HTTP freshness metadata.
@@ -965,45 +965,89 @@ class Tests(unittest.TestCase):
         self.assertEqual(out[12:], QUERY[12:])
 
     def test_udp_overload_rejects_new_work_and_recovers(self):
+        # Saturate the pool without racing default transport deadlines or
+        # the ordinary fixture's small TCP listen backlog on busy runners.
+        class OverloadUpstream(HTTP):
+            request_queue_size = 128
+            coalesce_gate_timeout = 12
+
         gate = threading.Event()
-        self.server.coalesce_gate = gate
+        upstream = OverloadUpstream(('127.0.0.1', 0), DoH)
+        upstream.coalesce_gate = gate
+        threading.Thread(target=upstream.serve_forever, daemon=True).start()
+        self.addCleanup(upstream.server_close)
+        self.addCleanup(upstream.shutdown)
+        self.addCleanup(gate.set)
+        port, metrics_port = unused_ports()
         # EDNS keeps each request independent while the fixture holds its reply.
         template = query(edns=1232)
         packet = template[:12] + b'\x08coalesce' + template[16:]
-        target = ('127.0.0.1', self.port)
+        target = ('127.0.0.1', port)
         inflight = 'dnsp_queries_inflight'
         requests = 'dnsp_upstream_requests_total'
         overload = 'dnsp_overload_total'
         capacity = 128
-        before = self.metrics()
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as held:
-            held.settimeout(4)
-            held.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 256 * 1024)
+        with tempfile.TemporaryFile(mode='w+b') as logfile, \
+                socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as held, \
+                socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            proc = spawn_proxy([
+                str(BINARY), '-p', str(port), '-m', str(metrics_port),
+                '--doh-connect-ms', '5000', '--doh-timeout-ms', '12000',
+                '-s', f'http://127.0.0.1:{upstream.server_port}/dns-query',
+            ], stdout=subprocess.DEVNULL, stderr=logfile)
+            probe.settimeout(4)
             try:
-                deadline = time.monotonic() + 2
-                # Confirm each batch before sending more so the socket queue has room.
-                for start in range(0, capacity, 16):
-                    end = min(start + 16, capacity)
-                    for ident in range(start, end):
-                        held.sendto(struct.pack('!H', ident) + packet[2:], target)
-                    while self.metric(self.metrics(), inflight) != end:
-                        self.assertLess(time.monotonic(), deadline, 'upstream request slots did not fill')
-                        time.sleep(.01)
-                extra_id = struct.pack('!H', capacity)
-                rejected = self.udp(extra_id + packet[2:])
-                self.assertEqual(rejected[:2], extra_id)
-                self.assertEqual(rejected[3] & 15, 2)
-                after = self.metrics()
-                self.assertEqual(self.metric(after, 'dnsp_queries_capacity'), capacity)
-                self.assertEqual(self.metric(after, 'dnsp_upstream_attempts_inflight'), capacity)
-                self.assertEqual(self.metric(after, overload), self.metric(before, overload) + 1)
-                self.assertEqual(self.metric(after, requests), self.metric(before, requests) + capacity)
+                readiness = time.monotonic() + 12
+                while True:
+                    try:
+                        before = self.metrics(metrics_port)
+                        break
+                    except OSError:
+                        if proc.poll() is not None or time.monotonic() >= readiness:
+                            logfile.seek(0)
+                            self.fail(f'overload fixture did not start: {logfile.read(8192)!r}')
+                        time.sleep(.05)
+                held.settimeout(6)
+                held.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 256 * 1024)
+                try:
+                    deadline = time.monotonic() + 6
+                    # Confirm each batch before sending more so the socket queue has room.
+                    for start in range(0, capacity, 16):
+                        end = min(start + 16, capacity)
+                        for ident in range(start, end):
+                            held.sendto(struct.pack('!H', ident) + packet[2:], target)
+                        while self.metric(self.metrics(metrics_port), inflight) != end:
+                            self.assertLess(time.monotonic(), deadline, 'upstream request slots did not fill')
+                            time.sleep(.01)
+                    extra_id = struct.pack('!H', capacity)
+                    probe.sendto(extra_id + packet[2:], target)
+                    rejected = probe.recv(4096)
+                    self.assertEqual(rejected[:2], extra_id)
+                    self.assertEqual(rejected[3] & 15, 2)
+                    after = self.metrics(metrics_port)
+                    self.assertEqual(self.metric(after, 'dnsp_queries_capacity'), capacity)
+                    self.assertEqual(self.metric(after, 'dnsp_upstream_attempts_inflight'), capacity)
+                    self.assertEqual(self.metric(after, overload), self.metric(before, overload) + 1)
+                    self.assertEqual(self.metric(after, requests), self.metric(before, requests) + capacity)
+                finally:
+                    gate.set()
+                completed = {}
+                for _ in range(capacity):
+                    answer = held.recv(4096)
+                    completed[struct.unpack_from('!H', answer)[0]] = answer[3] & 15
+                self.assertEqual(completed, dict.fromkeys(range(capacity), 0))
+                self.assertEqual(self.metric(self.metrics(metrics_port), inflight), 0)
+                probe.sendto(QUERY, target)
+                self.assertEqual(probe.recv(4096), make_response(QUERY))
             finally:
                 gate.set()
-            completed = {struct.unpack_from('!H', held.recv(4096))[0] for _ in range(capacity)}
-            self.assertEqual(completed, set(range(capacity)))
-        self.assertEqual(self.metric(self.metrics(), inflight), 0)
-        self.assertEqual(self.udp(QUERY), make_response(QUERY))
+                if proc.poll() is None:
+                    terminate_proxy(proc)
+                    try:
+                        proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=3)
 
     def test_udp_input_bounds_and_valid_prefix(self):
         self.assertEqual(len(self.udp(sized_query(1232))), 1232)
