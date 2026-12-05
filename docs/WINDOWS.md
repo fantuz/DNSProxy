@@ -151,6 +151,13 @@ those options, use **Modify DNSProxy service** with the desired
 settings. Portable PowerShell installations are not silently adopted: restore DNS
 and remove them with their original uninstall script first.
 
+For an existing installer-managed service, Setup checks whether the installed
+resolver EXE and bundled DLLs can be opened for replacement before stopping
+the service. If a file is already held open without delete sharing, close
+the program holding it and retry. Setup reports the affected filename without
+closing the program. This check does not reserve the files; an interrupted
+upgrade can still require recovery if a new lock arrives later.
+
 Cancelling the wizard before installation changes no service. An interrupted
 upgrade attempts to resume a previously running owned service; durable resume
 state is retained if that recovery fails. After resolving the file/startup error,
@@ -190,7 +197,9 @@ architectures run the real setup EXE with MSYS2 removed from PATH. Acceptance
 opens/cancels the wizard and saves screenshots, checks the optional-service
 default, service options, local HTTPS DNS queries, retained configuration and logs
 on reinstall, stopped-service preservation, stale-file cleanup, ownership/port
-conflicts, DNS-state guards and uninstall. Installer logs and screenshots are
+conflicts, DNS-state guards and uninstall. It also locks the installed libcurl
+DLL to verify rejection without stopping DNS or changing its settings, then
+releases the lock and retries. Installer logs and screenshots are
 retained in `dnsp-windows-installer-evidence-ARCH` for 14 days. Publication includes
 the same tested installer bytes and requires both architectures to pass.
 
