@@ -189,8 +189,9 @@ attempts/completed attempts. Zero denominators show dashes.
 **Resolver options…** prepares a new invocation. Checkboxes enable metrics, cache,
 EDNS padding, HTTP/3 preference, backup upstream, delayed parallel requests and a
 blocklist. Fields select the executable, literal listen/bootstrap addresses,
-DNS/metrics ports, URLs, cache capacity, backup delay, blocklist and optional CA
-file. The executable, blocklist and CA fields have file pickers. If changing
+DNS/metrics ports, URLs, cache capacity, primary deadline share, backup delay,
+blocklist and optional CA file. The primary share applies only with a backup
+upstream; turning the backup off keeps the value for the next enabled run. The executable, blocklist and CA fields have file pickers. If changing
 upstream, update or clear its bootstrap address as well. **Validate and apply**
 saves valid settings for the next owned run. **Preview command** validates the
 draft and displays a command with URL credentials/query values hidden.

@@ -22,6 +22,7 @@ DEFAULTS = {
     "-s": ("https://cloudflare-dns.com/dns-query",),
     "-m": (),
     "--backup-upstream": (),
+    "--failover-primary-share": ("50",),
     "--upstream-hedge-ms": ("0",),
     "--backup-bootstrap-address": (),
     "--bootstrap-address": (),

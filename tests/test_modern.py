@@ -1312,6 +1312,33 @@ class Tests(unittest.TestCase):
                 self.assertIn(f'# HELP {name} ', after)
                 self.assertEqual(self.metric(after, name), expected)
 
+    def test_upstream_phase_histograms_have_bounded_cumulative_buckets(self):
+        name = 'dnsp_upstream_phase_duration_seconds'
+        bounds = ('0.001', '0.0025', '0.005', '0.01', '0.025', '0.05', '0.1', '0.25',
+                  '0.5', '1', '2.5', '5', '10', '60', '+Inf')
+        before = self.metrics()
+        self.assertEqual(self.udp(query()), make_response(query()))
+        self.assertEqual(self.tcp(query()), make_response(query()))
+        after = self.metrics()
+        self.assertEqual(after.count(f'# TYPE {name} histogram\n'), 1)
+        self.assertIn(f'# HELP {name} ', after)
+        for phase in ('queue', 'tls', 'first_byte'):
+            with self.subTest(phase=phase):
+                counts = [self.metric(after, f'{name}_bucket{{phase="{phase}",le="{le}"}}')
+                          for le in bounds]
+                count = f'{name}_count{{phase="{phase}"}}'
+                total = f'{name}_sum{{phase="{phase}"}}'
+                self.assertEqual(counts, sorted(counts))
+                self.assertEqual(counts[-1], self.metric(after, count))
+                self.assertGreaterEqual(self.metric(after, total), self.metric(before, total))
+                if phase == 'first_byte':
+                    self.assertEqual(self.metric(after, count) - self.metric(before, count), 2)
+                elif phase == 'tls':
+                    self.assertEqual(counts, [0] * len(bounds))  # The upstream is HTTP.
+                else:
+                    # Older libcurl builds have no queue timing API.
+                    self.assertIn(self.metric(after, count) - self.metric(before, count), (0, 2))
+
     def test_metrics_handles_partial_and_invalid_requests(self):
         target = ('127.0.0.1', self.metrics_port)
         with socket.create_connection(target, timeout=3) as pending:
@@ -2239,6 +2266,66 @@ class FailoverTests(unittest.TestCase):
                                 connect_ms=1500, total_ms=3000) as (port, _):
                     self.assertEqual(self.udp(port)[3] & 15, 2)
                     self.assertEqual(plain.received, [])
+
+    @unittest.skipUnless(OPENSSL, 'TLS fixture requires openssl')
+    def test_primary_share_lets_a_slow_tls_handshake_finish(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cert, key = str(Path(tmp)/'cert.pem'), str(Path(tmp)/'key.pem')
+            subprocess.run([OPENSSL, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+                            '-days', '1', '-subj', '/CN=resolver.invalid',
+                            '-addext', 'subjectAltName=DNS:resolver.invalid',
+                            '-out', cert, '-keyout', key], check=True, timeout=10,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls.minimum_version = ssl.TLSVersion.TLSv1_2
+            tls.load_cert_chain(cert, key)
+            # The primary handshake cannot finish in the default 1200 ms share,
+            # but can finish in a 90% share (2160 ms) under the same deadline.
+            for share in (None, 90):
+                with self.subTest(share=share), self.endpoint(tls=tls, accept_delay=1.5) as primary, \
+                     self.endpoint(address=b'\xc0\x00\x02\x02') as backup:
+                    url = f'https://resolver.invalid:{primary.server_port}/dns-query'
+                    options = ('--failover-primary-share', str(share)) if share is not None else ()
+                    with self.proxy(url, self.url(backup), '--ca-file', cert,
+                                    '--bootstrap-address', '127.0.0.1', *options,
+                                    connect_ms=2300, total_ms=2400) as (port, _):
+                        response = self.udp(port)
+                        if share is None:
+                            # Depending on libcurl's TLS backend, an incomplete handshake
+                            # can carry unverified TLS status and fail closed instead of
+                            # falling back. It must not return the primary answer here.
+                            if response[3] & 15 == 2:
+                                self.assertEqual(backup.received, [])
+                            else:
+                                self.assertTrue(response.endswith(backup.address), response.hex())
+                                self.assertEqual(backup.received, [QUERY])
+                        else:
+                            self.assertTrue(response.endswith(primary.address), response.hex())
+                            self.assertEqual(primary.received, [QUERY])
+                            self.assertEqual(backup.received, [])
+
+    def test_primary_share_still_leaves_time_for_single_backup_attempt(self):
+        with self.endpoint('stall') as primary, self.endpoint(address=b'\xc0\x00\x02\x02') as backup:
+            with self.proxy(self.url(primary), self.url(backup),
+                            '--failover-primary-share', '75', total_ms=1600) as (port, _):
+                reply = self.udp(port)
+                self.assertTrue(reply.endswith(backup.address), reply.hex())
+                self.assertEqual(primary.received, [QUERY])
+                self.assertEqual(backup.received, [QUERY])
+
+    def test_invalid_failover_primary_share(self):
+        for args, error in (
+            (('--failover-primary-share',), b'invalid'),
+            (('--failover-primary-share', '0'), b'invalid'),
+            (('--failover-primary-share', '100'), b'invalid'),
+            (('--failover-primary-share', '0.5'), b'invalid'),
+            (('--failover-primary-share', '50'), b'requires --backup-upstream')
+        ):
+            with self.subTest(args=args):
+                proc = subprocess.run([str(BINARY), *args], capture_output=True, timeout=3)
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertIn(error, proc.stderr)
+                self.assertIn(b'--failover-primary-share', proc.stderr)
 
     def test_invalid_backup_options(self):
         for args in (('--backup-bootstrap-address', '127.0.0.1'),

@@ -94,7 +94,7 @@ jobs:
           & "$env:RUNNER_TEMP/msys64/usr/bin/bash.exe" -leo pipefail -c 'python scripts/build-windows-gui-bundle.py --architecture "$DNSP_GUI_ARCH" --output "dist/windows-gui-$DNSP_GUI_ARCH" --sources "dist/dnsp-modern-$(cat VERSION)-windows-$DNSP_GUI_ARCH-gui-sources" --version "$(cat VERSION)" --source-sha "$(git rev-parse HEAD)"'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Compress-Archive -Path "dist/windows-gui-${{ matrix.arch }}/*" -DestinationPath "dist/gtk-runtime-${{ matrix.arch }}.zip"
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dnsp-gui-runtime-${{ matrix.arch }}
           path: |
@@ -199,7 +199,7 @@ jobs:
         shell: pwsh
         run: throw 'Native desktop model checks failed; inspect their earlier test logs.'
       - name: Preserve only the tested desktop setup and matching runtime sources
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dnsp-modern-windows-${{ matrix.arch }}-gui
           path: |
@@ -211,7 +211,7 @@ jobs:
           retention-days: 14
       - name: Preserve native GUI and installer evidence
         if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dnsp-windows-gui-evidence-${{ matrix.arch }}
           path: dist/windows-gui-installer-evidence/

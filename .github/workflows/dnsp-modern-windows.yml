@@ -252,7 +252,7 @@ jobs:
           $env:Path = "$(Split-Path $python);$env:SystemRoot\System32;$env:SystemRoot"
           & $python tests/test_windows_installer.py -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dnsp-modern-windows-${{ matrix.arch }}-poc
           path: |
@@ -265,7 +265,7 @@ jobs:
 
       - name: Save per-suite test logs and timings
         if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dnsp-windows-test-logs-${{ matrix.arch }}
           path: dist/windows-test-logs/
@@ -273,7 +273,7 @@ jobs:
           retention-days: 7
       - name: Save installer logs and wizard evidence
         if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dnsp-windows-installer-evidence-${{ matrix.arch }}
           path: dist/windows-installer-evidence/

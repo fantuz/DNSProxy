@@ -91,7 +91,7 @@ jobs:
       - name: Checksum the tested native archive
         working-directory: out
         run: sha256sum image-${{ matrix.arch }}.tar > image-${{ matrix.arch }}.tar.sha256
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dnsp-oci-platform-${{ matrix.arch }}
           path: out/
@@ -157,7 +157,7 @@ jobs:
             echo 'Download the dnsp-oci-image artifact to try the combined OCI archive.'
             echo 'PRs and snapshot builds do not publish registry tags.'
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dnsp-oci-image
           path: dist/

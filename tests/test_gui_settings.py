@@ -163,6 +163,7 @@ class SettingsTests(unittest.TestCase):
                 padding=True,
                 http3=True,
                 backup_enabled=True,
+                failover_primary_share="75",
                 hedge=True,
             )
             command = config.argv(check_blocklists=True)
@@ -179,6 +180,7 @@ class SettingsTests(unittest.TestCase):
                 ("--tcp-io-ms", 15000),
                 ("--doh-connect-ms", 1500),
                 ("--doh-timeout-ms", 3000),
+                ("--failover-primary-share", 75),
                 ("--udp-reply-max", 1232),
             ):
                 self.assertEqual(parsed.number(option), value)
@@ -199,12 +201,41 @@ class SettingsTests(unittest.TestCase):
             {"tcp_idle_ms": "100; echo bad"},
             {"tcp_io_ms": "١٠٠"},
             {"backup_enabled": True, "hedge": True, "hedge_ms": "3000"},
+            {"backup_enabled": True, "failover_primary_share": "0"},
+            {"backup_enabled": True, "failover_primary_share": "100"},
+            {"backup_enabled": True, "failover_primary_share": "75.5"},
+            {"backup_enabled": True, "failover_primary_share": "٥٠"},
         )
         original = ResolverConfig()
         for values in invalid:
             with self.subTest(values=values), self.assertRaises(ValueError):
                 replace(original, **values).argv()
         self.assertEqual(original, ResolverConfig())
+
+    def test_failover_share_round_trips_through_editor_and_monitor(self):
+        base = ResolverConfig(backup_enabled=True)
+        option = "--failover-primary-share"
+        default = parse_invocation(base.argv())
+        self.assertNotIn(option, default.explicit)
+        self.assertEqual(default.number(option), 50)
+        for share in ("1", "75", "99"):
+            with self.subTest(share=share):
+                texts, displayed, checks = editor_values(base)
+                texts["failover_primary_share"] = share
+                updated = edited_config(base, texts, displayed, checks)
+                parsed = parse_invocation(updated.argv())
+                self.assertFalse(parsed.unknown)
+                self.assertIn(option, parsed.explicit)
+                self.assertEqual(parsed.number(option), int(share))
+                texts, displayed, checks = editor_values(updated)
+                checks["backup_enabled"] = False
+                disabled = edited_config(updated, texts, displayed, checks)
+                self.assertNotIn(option, disabled.argv())
+                self.assertEqual(disabled.failover_primary_share, share)
+                texts, displayed, checks = editor_values(disabled)
+                checks["backup_enabled"] = True
+                restored = edited_config(disabled, texts, displayed, checks)
+                self.assertEqual(restored, updated)
 
     def test_policy_limits_match_cli_and_disabled_policy_keeps_saved_values(self):
         with tempfile.TemporaryDirectory() as directory:
