@@ -3,8 +3,8 @@ class DnspModern < Formula
   homepage "https://github.com/fantuz/DNSProxy"
   # Pinned to a published release. scripts/homebrew-pin.py rewrites these three lines.
   url "https://github.com/fantuz/DNSProxy.git",
-      tag:      "v4.13.2-modern",
-      revision: "073eb973d4eb84503af2d27c09edf49200cc177a"
+      tag:      "v4.13.3-modern",
+      revision: "3a573bc6b781016b7e9dd3df38bf18a797949a23"
   license "MIT"
 
   depends_on macos: :sequoia
