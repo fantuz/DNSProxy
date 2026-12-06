@@ -2146,6 +2146,8 @@ static bool configure_bootstrap(Upstream *endpoint,const char *addresses) {
         char ip[INET6_ADDRSTRLEN];
         if(!len || len>=sizeof(ip) || ++count>8) return false;
         memcpy(ip,part,len);ip[len]='\0';
+        /* Some inet_pton implementations accept IPv6 zone identifiers. */
+        if(strchr(ip,'%')) return false;
         bool ipv6=inet_pton(AF_INET6,ip,&addr6)==1;
         if(!ipv6 && inet_pton(AF_INET,ip,&addr4)!=1) return false;
         n=snprintf(entry+used,sizeof(entry)-used,"%s%s%s%s",count==1?"":",",

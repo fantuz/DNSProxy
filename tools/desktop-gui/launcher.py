@@ -61,7 +61,9 @@ def bootstrap_args(option, url, address):
     else:
         raise ValueError("Leave the bootstrap IP empty for a numeric HTTPS endpoint")
     addresses = [part.strip() for part in address.split(",")]
-    if not 1 <= len(addresses) <= 8 or any(not part or "%" in part for part in addresses):
+    if not 1 <= len(addresses) <= 8 or any(
+        not part or "%" in part for part in addresses
+    ):
         raise ValueError("Use 1..8 comma-separated unscoped numeric bootstrap IPs")
     for part in addresses:
         ipaddress.ip_address(part)
