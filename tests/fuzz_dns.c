@@ -15,9 +15,9 @@ static void fuzz_query(const uint8_t *data,size_t size) {
     free(padded);
 }
 
-static void fuzz_reply(const uint8_t *data,size_t size) {
+static void fuzz_reply(const uint8_t *data,size_t size,uint16_t type) {
     const DnsInfo request={.qname="\3www\6google\3com",.qname_len=16,
-                           .qtype=1,.qclass=1,.has_opt=true};
+                           .qtype=type,.qclass=1,.has_opt=true};
     DnsInfo info;
     if(dns_parse(data,size,&request,&info)!=DNS_OK) return;
     (void)policy_aliases(data,size,&request,&info);
@@ -29,8 +29,13 @@ static void fuzz_reply(const uint8_t *data,size_t size) {
     strip_doh_padding(&q,&info);
     CacheTtls ttls;
     if(cache_ttls(&q,&info,&ttls)) {
+        if(!ttls.count || ttls.count>CACHE_MAX_ANSWERS ||
+           (ttls.negative && ttls.count!=1)) abort();
         for(size_t i=0;i<ttls.count;i++) {
             if(ttls.offset[i]+4u>q.resp_len) abort();
+            uint32_t wire_ttl=be32(q.response+ttls.offset[i]);
+            if(wire_ttl>INT32_MAX) wire_ttl=0;
+            if(ttls.min_ttl>wire_ttl) abort();
         }
     }
     age_forwarded_ttls(&q,&info,7);
@@ -60,7 +65,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data,size_t size) {
     if(!size) return 0;
     switch(data[0]) {
         case 'Q': fuzz_query(data+1,size-1);break;
-        case 'R': fuzz_reply(data+1,size-1);break;
+        case 'R': fuzz_reply(data+1,size-1,1);break;
+        case 'B': fuzz_reply(data+1,size-1,64);break;
+        case 'S': fuzz_reply(data+1,size-1,65);break;
         case 'H': fuzz_headers(data+1,size-1);break;
         case 'P': {
             Policy *policy=calloc(1,sizeof(*policy));

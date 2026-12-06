@@ -46,6 +46,43 @@ Merging the pin runs the workflow again, which finds the formula up to date and
 deletes the branch. **Run workflow** on `master` does the same reconciliation on
 demand. `python3 scripts/homebrew-pin.py check` reports a pinned tag that has moved.
 
+## Apple Silicon capacity and retry policy
+
+Keep native Apple Silicon required on paths that select it. The macOS package
+workflow builds and tests the archive on `macos-26` arm64 and `macos-15-intel`.
+The Homebrew PR check runs the checkout and pinned formula on both architectures
+on macOS 15. An Intel result does not replace any of those Apple Silicon checks.
+The Homebrew checks are separate from the release gate; the native macOS archive
+checks are required for publication.
+[Native package workflow](../.github/workflows/dnsp-modern-macos.yml) ·
+[Homebrew workflow](../.github/workflows/dnsp-modern-homebrew.yml)
+
+If GitHub cancels an arm64 job, open the job in the **latest attempt** of the
+workflow. Treat it as a capacity shortage only when GitHub reports that the job
+was not acquired by a hosted runner and none of its build or test steps started.
+An unexplained cancellation or failure after a step starts needs investigation;
+do not label it as capacity or ignore it. For example, the arm64 leg in
+[run 46864461741](https://github.com/fantuz/DNSProxy/actions/runs/46864461741)
+was not acquired, while [run 47546325382](https://github.com/fantuz/DNSProxy/actions/runs/47546325382)
+passed both native macOS archive checks and [run 47549770289](https://github.com/fantuz/DNSProxy/actions/runs/47549770289)
+passed both arm64 Homebrew formula checks.
+
+1. Confirm the same workflow run still targets the intended PR head or
+   release revision. Use **Re-run job** for the unavailable leg; GitHub also
+   reruns dependent checks. This avoids rebuilding successful, unrelated jobs.
+   An older PR run cannot qualify a newer PR head.
+2. If the hosted pool cannot start the job on retry, leave the PR or release
+   pending and decide when to retry again. Do not drop the arm64 package,
+   switch to Intel-only evidence, or create a tag to work around the queue.
+   A larger or self-hosted native runner is a separate maintainer decision.
+3. Recheck the required PR aggregate or release publish job after retry.
+   If earlier artifacts are unavailable, re-run all jobs for the same validated
+   revision rather than mixing artifacts from different runs. Do not move a
+   published release tag.
+
+[Re-running workflows and jobs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs) ·
+[Capacity issue #123](https://github.com/fantuz/DNSProxy/issues/123)
+
 ## Controls as the project grows
 
 | Scale | What to check | Where the maintainer acts |

@@ -1,4 +1,5 @@
 """Build libFuzzer seeds from the wire fixtures shared with the integration suite."""
+import struct
 import sys
 from pathlib import Path
 
@@ -10,6 +11,15 @@ def main():
     corpus.mkdir()
     response = QUERY[:2] + bytes.fromhex('81800001000100000000') + QUERY[12:] + ANSWER
     negative = QUERY[:2] + bytes.fromhex('81830001000000010000') + QUERY[12:] + rr(6, SOA)
+    enclosing = b'\x06google\x03com\0'
+    negative_enclosing = negative[:-len(rr(6, SOA))] + rr(6, SOA, owner=enclosing, ttl=120)
+    target = b'\x03alt\x07example\0'
+    parameters = struct.pack('!HH', 1, 3) + b'\x02h2' + struct.pack('!HHH', 3, 2, 443)
+
+    def positive_binding(kind, rdata):
+        question = query(qtype=kind)
+        return question[:2] + bytes.fromhex('81800001000100000000') + question[12:] + rr(kind, rdata)
+
     padded_query = edns_options(query(edns=1232), padding_option(11))
     padded_response = response[:11] + b'\1' + response[12:] + padded_query[len(QUERY):]
     seeds = {
@@ -18,6 +28,9 @@ def main():
         'query-padded': b'Q' + padded_query,
         'response': b'R' + response,
         'response-negative': b'R' + negative,
+        'response-negative-enclosing': b'R' + negative_enclosing,
+        'response-svcb-cached': b'B' + positive_binding(64, b'\0\x01' + target + parameters),
+        'response-https-cached': b'S' + positive_binding(65, b'\0\x01' + target + parameters),
         'response-padded': b'R' + padded_response,
         'policy-domain': b'Pads.example\n',
         'policy-hosts': b'P0.0.0.0 ads.example other.example # comment\n',

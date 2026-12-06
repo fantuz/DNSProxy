@@ -18,17 +18,22 @@ Each pin bypasses ambient proxy settings for its own endpoint. The same
 ## Sequential failover (default)
 
 An eligible request starts at the primary. The proxy gives that attempt half
-of the available `--doh-timeout-ms` budget. If it encounters a retryable
+of the available `--doh-timeout-ms` budget by default. If it encounters a retryable
 transport failure, the backup gets the remaining time. A quick primary failure
 leaves more time for the backup. If the primary succeeds, the backup receives
 no query. If the backup fails, the client receives `SERVFAIL`.
 
 With the default 3,000 ms total timeout and 1,500 ms connect timeout, the primary
 gets up to 1,500 ms for the entire first attempt. Establishing a fresh HTTPS
-connection can consume that budget before a DNS response arrives. A larger
-`--doh-timeout-ms` gives the primary more time, within the separate
-`--doh-connect-ms` limit for connection setup, and also increases the
-time a client may wait when both upstreams fail.
+connection can consume that budget before a DNS response arrives. With
+`--failover-primary-share 75`, a fresh primary attempt instead gets up to
+2,250 ms, and if that budget is exhausted, roughly 750 ms remains for the
+backup. The separate `--doh-connect-ms` limit still applies to each connection
+setup and the overall deadline stays 3,000 ms. A larger share gives a slow
+primary more opportunity to answer but can leave too little time for a backup
+handshake. Allowed shares are integer percentages 1–99; specifying a share
+requires `--backup-upstream`. The running config is shown as
+`failover_primary_share` in the server's status log.
 
 Retryable failures include inability to resolve or connect to the primary,
 timeouts, connection resets, incomplete transfers, and HTTP/2 stream or HTTP/3
@@ -53,7 +58,7 @@ eligible primary request remains pending after 150 ms. The default is `0`
 Both attempts use the same original deadline, enforced independently by the
 event loop even when a libcurl timeout is extended. After the primary authenticates,
 it keeps the remaining total budget while the backup races it. Before HTTPS
-certificate verification completes, the original half-budget failover policy
+certificate verification completes, the configured primary share
 remains in effect; the hedge waits for authentication. A primary certificate or
 proxy rejection cannot be hidden by a faster backup. HTTP/2 and optional HTTP/3
 use the same race logic and existing connection pools.

@@ -64,13 +64,22 @@ clients have individual arrival times. TCP timings include time a frame waits fo
 
 `dnsp_upstream_duration_seconds` measures each completed DoH attempt, including
 failures. Cancelled losing races and client-disconnect cancellations are
-excluded. Its existing `_sum` and `_count` remain available. Both histograms
-use fixed upper bounds in seconds: .001, .0025, .005, .01, .025, .05, .1, .25,
+excluded. Its existing `_sum` and `_count` remain available.
+
+`dnsp_upstream_phase_duration_seconds` tracks observed libcurl phases, labelled
+`queue`, `tls` and `first_byte`. Phase sums and counts remain compatible with
+existing dashboards; the new buckets expose tail latency. Queue requires libcurl
+8.6 or later, TLS counts observed handshakes on fresh connections, and first byte
+measures from pre-transfer readiness to the start of the response. Missing
+phase observations are not counted as zero-duration samples.
+
+The histograms use fixed upper bounds in seconds: .001, .0025, .005, .01, .025, .05, .1, .25,
 .5, 1, 2.5, 5, 10, 60 and +Inf. Memory use and label cardinality are bounded.
 For example, in Prometheus:
 
 ```promql
 histogram_quantile(0.95, sum by (le) (rate(dnsp_client_duration_seconds_bucket[5m])))
+histogram_quantile(0.95, sum by (phase, le) (rate(dnsp_upstream_phase_duration_seconds_bucket[5m])))
 ```
 
 The [desktop GUI](DESKTOP-GUI.md) estimates p50/p95/p99 from histogram deltas over

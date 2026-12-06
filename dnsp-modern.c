@@ -303,7 +303,7 @@ struct Query {
 };
 typedef struct { curl_socket_t fd;int action;uint64_t generation; } CurlSocket;
 typedef enum { PHASE_QUEUE, PHASE_TLS, PHASE_FIRST_BYTE, PHASE_COUNT } TimingPhase;
-typedef struct {uint64_t usec,count;} PhaseTiming;
+static const char *const phase_labels[PHASE_COUNT]={"queue","tls","first_byte"};
 enum { LATENCY_BUCKETS=14 };
 static const double latency_bounds[LATENCY_BUCKETS]={
     .001,.0025,.005,.01,.025,.05,.1,.25,.5,1,2.5,5,10,60
@@ -321,8 +321,7 @@ typedef struct {
       tcp_accepted,tcp_rejected_source,tcp_rejected_capacity,tcp_closed,tcp_keepalive_queries,tcp_pipeline_buffered,
       tcp_half_closes,tcp_idle_timeouts,tcp_io_timeouts,tcp_cancelled_upstream,cache_hits,cache_misses;
     uint64_t udp_queries_coalesced,client_rcodes[RCODE_BUCKETS];
-    double upstream_seconds;
-    PhaseTiming upstream_phase[PHASE_COUNT];
+    Histogram upstream_phase[PHASE_COUNT];
     Histogram client_latency[2],upstream_latency;
     uint64_t hedges_started,hedges_suppressed,hedges_cancelled,hedge_primary_wins,hedge_backup_wins;
 } Metrics;
@@ -347,6 +346,7 @@ static uint64_t tcp_idle_ms=TCP_IDLE_MS,tcp_io_ms=TCP_IO_MS;
 static size_t tcp_max_per_source=TCP_MAX_PER_SOURCE;
 static long doh_connect_ms=DOH_CONNECT_MS,doh_timeout_ms=DOH_TIMEOUT_MS;
 static long upstream_hedge_ms;
+static long failover_primary_share=50;
 static CacheEntry *answer_cache;
 static size_t cache_entries;
 static PolicyConfig policy_config;
@@ -463,10 +463,12 @@ static void policy_tick(uint64_t now) {
     }
 }
 
+/* Response space includes a fixed-cardinality set of latency buckets. */
+enum { METRICS_BODY_MAX=24576, METRICS_HEADER_MAX=1024 };
 typedef struct {
     dnsp_socket_t fd;uint64_t generation,last_ms;
     char request[512];size_t have;
-    char reply[16384];size_t reply_len,sent;
+    char reply[METRICS_BODY_MAX+METRICS_HEADER_MAX];size_t reply_len,sent;
 } MetricClient;
 static MetricClient metric_clients[MAX_METRICS_CLIENTS];
 
@@ -1250,7 +1252,7 @@ static void hedge_tick(uint64_t now) {
             curl_off_t ready=0;
             long verify=1,proxy_verify=1;
             /* Keep certificate and CONNECT rejections fail-closed. Until the
-             * primary authenticates, preserve the sequential failover budget.
+             * primary authenticates, preserve the configured sequential budget.
              * PRETRANSFER also covers an already authenticated reused TLS
              * connection, whose APPCONNECT timestamp is zero. */
             if(curl_easy_getinfo(q->easy,CURLINFO_PRETRANSFER_TIME_T,&ready)!=CURLE_OK || !ready ||
@@ -1345,8 +1347,7 @@ static bool retry_on_backup(Query *q,CURLcode code,long status,long proxy_status
     return start_upstream(q,(long)(q->failover_deadline_ms-now));
 }
 static void record_phase(TimingPhase phase,curl_off_t usec) {
-    metrics.upstream_phase[phase].usec+=(uint64_t)usec;
-    metrics.upstream_phase[phase].count++;
+    observe_latency(&metrics.upstream_phase[phase],(double)usec/1e6);
 }
 static void record_upstream_phases(CURL *easy,long connects) {
     curl_off_t ready=0,first_byte=0;
@@ -1380,7 +1381,6 @@ static void complete(Query *q,CURLcode code,bool deadline_expired) {
     curl_easy_getinfo(q->easy,CURLINFO_CONTENT_TYPE,&content_type);
     record_upstream_phases(q->easy,connects);
     observe_latency(&metrics.upstream_latency,seconds);
-    if(seconds>0) metrics.upstream_seconds+=seconds;
     if(connects>0) metrics.requests_new_connections+=(uint64_t)connects;
     else if(code==CURLE_OK) metrics.requests_reused_connections++;
     if(version==CURL_HTTP_VERSION_1_0 || version==CURL_HTTP_VERSION_1_1) metrics.http1++;
@@ -1509,7 +1509,12 @@ static bool submit_until(const unsigned char *data,size_t len,Client *client,dns
     if(endpoint==&primary && backup.url && failover_eligible(data,&info) && timeout_ms>1) {
         pending.failover_deadline_ms=deadline_ms?deadline_ms:clock_ms()+(uint64_t)timeout_ms;
         if(upstream_hedge_ms) pending.hedge_at_ms=clock_ms()+(uint64_t)upstream_hedge_ms;
-        if(!upstream_hedge_ms || !endpoint->loopback_http) timeout_ms/=2;
+        if(!upstream_hedge_ms || !endpoint->loopback_http) {
+            /* The configured DoH deadline is bounded to 60,000 ms. Round down
+             * but keep both attempts eligible for at least a millisecond. */
+            timeout_ms=timeout_ms*failover_primary_share/100;
+            if(!timeout_ms) timeout_ms=1;
+        }
     }
     Query *q=malloc(sizeof(*q));
     if(!q) goto setup_failure;
@@ -1762,7 +1767,7 @@ static void report_status(uint64_t uptime_ms,const char *bindip,int port,int met
                           const char *http_preference,int max_host_connections) {
     fprintf(stderr,"level=info event=stats uptime_ms=%" PRIu64
             " address=%s port=%d metrics_port=%d upstream_scheme=%s http_preference=%s bootstrap=%s backup=%s"
-            " max_host_connections=%d doh_connect_ms=%ld doh_timeout_ms=%ld"
+            " max_host_connections=%d doh_connect_ms=%ld doh_timeout_ms=%ld failover_primary_share=%ld"
             " tcp_idle_ms=%" PRIu64 " tcp_io_ms=%" PRIu64
             " queries_satisfied=%" PRIu64 " udp_queries=%" PRIu64 " tcp_queries=%" PRIu64
             " udp_queries_coalesced=%" PRIu64
@@ -1778,7 +1783,7 @@ static void report_status(uint64_t uptime_ms,const char *bindip,int port,int met
             " blocklist_entries=%zu allowlist_entries=%zu blocklist_bytes=%zu reload_failures=%" PRIu64 "\n",
             uptime_ms,bindip,port,metrics_port,primary.loopback_http?"http":"https",http_preference,
             primary.bootstrap?"enabled":"disabled",backup.url?"enabled":"disabled",
-            max_host_connections,doh_connect_ms,doh_timeout_ms,
+            max_host_connections,doh_connect_ms,doh_timeout_ms,failover_primary_share,
             tcp_idle_ms,tcp_io_ms,metrics.queries_satisfied,metrics.udp_queries,metrics.tcp_queries,
             metrics.udp_queries_coalesced,
             metrics.upstream_ok,metrics.upstream_failed,metrics.upstream_timeouts,
@@ -1793,18 +1798,26 @@ static void report_status(uint64_t uptime_ms,const char *bindip,int port,int met
             domain_policy?domain_policy->bytes:0,policy_reload_failed);
 }
 static bool append_histogram(char *body,size_t cap,size_t *used,const char *name,
-                             const char *transport,const Histogram *hist,bool totals) {
+                             const char *label,const char *value,const Histogram *hist) {
 #define HIST(...) do {int z=snprintf(body+*used,cap-*used,__VA_ARGS__); \
     if(z<0 || (size_t)z>=cap-*used) {return false;} \
     *used+=(size_t)z;} while(0)
-    char labels[48]="";
-    if(transport) snprintf(labels,sizeof(labels),"transport=\"%s\",",transport);
-    for(size_t i=0;i<LATENCY_BUCKETS;i++)
-        HIST("%s_bucket{%sle=\"%.4g\"} %" PRIu64 "\n",name,labels,latency_bounds[i],hist->buckets[i]);
-    HIST("%s_bucket{%sle=\"+Inf\"} %" PRIu64 "\n",name,labels,hist->count);
-    if(totals) {
-        HIST("%s_sum{transport=\"%s\"} %.6f\n",name,transport,hist->sum);
-        HIST("%s_count{transport=\"%s\"} %" PRIu64 "\n",name,transport,hist->count);
+    for(size_t i=0;i<LATENCY_BUCKETS;i++) {
+        if(label) {
+            HIST("%s_bucket{%s=\"%s\",le=\"%.4g\"} %" PRIu64 "\n",name,label,value,
+                 latency_bounds[i],hist->buckets[i]);
+        } else {
+            HIST("%s_bucket{le=\"%.4g\"} %" PRIu64 "\n",name,latency_bounds[i],hist->buckets[i]);
+        }
+    }
+    if(label) {
+        HIST("%s_bucket{%s=\"%s\",le=\"+Inf\"} %" PRIu64 "\n",name,label,value,hist->count);
+        HIST("%s_sum{%s=\"%s\"} %.6f\n",name,label,value,hist->sum);
+        HIST("%s_count{%s=\"%s\"} %" PRIu64 "\n",name,label,value,hist->count);
+    } else {
+        HIST("%s_bucket{le=\"+Inf\"} %" PRIu64 "\n",name,hist->count);
+        HIST("%s_sum %.6f\n",name,hist->sum);
+        HIST("%s_count %" PRIu64 "\n",name,hist->count);
     }
 #undef HIST
     return true;
@@ -1816,7 +1829,7 @@ static void metric_response(MetricClient *c) {
     uint64_t policy_now=dnsp_clock_ms(true);
     uint64_t policy_age=domain_policy && policy_now>=domain_policy->loaded_ms?
                         (policy_now-domain_policy->loaded_ms)/1000u:0;
-    char body[15360];int n=snprintf(body,sizeof(body),
+    char body[METRICS_BODY_MAX];int n=snprintf(body,sizeof(body),
         "# TYPE dnsp_queries_total counter\n"
         "dnsp_queries_total{transport=\"udp\"} %llu\n"
         "dnsp_queries_total{transport=\"tcp\"} %llu\n"
@@ -1872,17 +1885,6 @@ static void metric_response(MetricClient *c) {
         "dnsp_curl_socket_callbacks_total %llu\n"
         "dnsp_curl_timer_callbacks_total %llu\n"
         "dnsp_curl_timer_fires_total %llu\n"
-        "# TYPE dnsp_upstream_duration_seconds histogram\n"
-        "dnsp_upstream_duration_seconds_sum %.6f\n"
-        "dnsp_upstream_duration_seconds_count %llu\n"
-        "# HELP dnsp_upstream_phase_duration_seconds Time spent in observed upstream transfer phases.\n"
-        "# TYPE dnsp_upstream_phase_duration_seconds summary\n"
-        "dnsp_upstream_phase_duration_seconds_sum{phase=\"queue\"} %.6f\n"
-        "dnsp_upstream_phase_duration_seconds_count{phase=\"queue\"} %" PRIu64 "\n"
-        "dnsp_upstream_phase_duration_seconds_sum{phase=\"tls\"} %.6f\n"
-        "dnsp_upstream_phase_duration_seconds_count{phase=\"tls\"} %" PRIu64 "\n"
-        "dnsp_upstream_phase_duration_seconds_sum{phase=\"first_byte\"} %.6f\n"
-        "dnsp_upstream_phase_duration_seconds_count{phase=\"first_byte\"} %" PRIu64 "\n"
         "# TYPE dnsp_queries_inflight gauge\n"
         "dnsp_queries_inflight %zu\n"
         "dnsp_tcp_clients %zu\n"
@@ -1920,11 +1922,6 @@ static void metric_response(MetricClient *c) {
         (unsigned long long)metrics.http1,(unsigned long long)metrics.http2,
         (unsigned long long)metrics.http3,(unsigned long long)metrics.socket_callbacks,
         (unsigned long long)metrics.timer_callbacks,(unsigned long long)metrics.timer_fires,
-        metrics.upstream_seconds,
-        (unsigned long long)(metrics.upstream_ok+metrics.upstream_failed),
-        (double)metrics.upstream_phase[PHASE_QUEUE].usec/1e6,metrics.upstream_phase[PHASE_QUEUE].count,
-        (double)metrics.upstream_phase[PHASE_TLS].usec/1e6,metrics.upstream_phase[PHASE_TLS].count,
-        (double)metrics.upstream_phase[PHASE_FIRST_BYTE].usec/1e6,metrics.upstream_phase[PHASE_FIRST_BYTE].count,
         active_count-parallel_backups(),tcp_open_count(),curl_socket_count,
         policy_blocked_queries,policy_blocked_aliases,
         domain_policy?domain_policy->deny.count:0,domain_policy?domain_policy->allow.count:0,
@@ -1941,9 +1938,6 @@ static void metric_response(MetricClient *c) {
     int extra=snprintf(body+used,sizeof(body)-used,
         "# TYPE dnsp_build_info gauge\n"
         "dnsp_build_info{version=\"%s\",libcurl=\"%u.%u.%u\",http2=\"%s\",http3=\"%s\"} 1\n"
-        "# HELP dnsp_client_responses_total DNS replies fully written to clients, by wire response code.\n"
-        "# TYPE dnsp_client_responses_total counter\n"
-        "# TYPE dnsp_client_duration_seconds histogram\n"
         "# TYPE dnsp_upstream_hedges_started_total counter\n"
         "dnsp_upstream_hedges_started_total %" PRIu64 "\n"
         "# TYPE dnsp_upstream_hedges_suppressed_total counter\n"
@@ -1960,16 +1954,44 @@ static void metric_response(MetricClient *c) {
         metrics.hedges_cancelled,metrics.hedge_primary_wins,metrics.hedge_backup_wins,parallel_backups());
     if(extra<0 || (size_t)extra>=sizeof(body)-used) {close_metric(c);return;}
     used+=(size_t)extra;
+    extra=snprintf(body+used,sizeof(body)-used,
+        "# HELP dnsp_client_responses_total DNS replies fully written to clients, by wire response code.\n"
+        "# TYPE dnsp_client_responses_total counter\n");
+    if(extra<0 || (size_t)extra>=sizeof(body)-used) {close_metric(c);return;}
+    used+=(size_t)extra;
     for(size_t i=0;i<RCODE_BUCKETS;i++) {
         extra=snprintf(body+used,sizeof(body)-used,"dnsp_client_responses_total{rcode=\"%s\"} %" PRIu64 "\n",
                        rcode_labels[i],metrics.client_rcodes[i]);
         if(extra<0 || (size_t)extra>=sizeof(body)-used) {close_metric(c);return;}
         used+=(size_t)extra;
     }
-    if(!append_histogram(body,sizeof(body),&used,"dnsp_client_duration_seconds","udp",&metrics.client_latency[0],true) ||
-       !append_histogram(body,sizeof(body),&used,"dnsp_client_duration_seconds","tcp",&metrics.client_latency[1],true) ||
-       !append_histogram(body,sizeof(body),&used,"dnsp_upstream_duration_seconds",NULL,&metrics.upstream_latency,false)) {
+    extra=snprintf(body+used,sizeof(body)-used,
+        "# HELP dnsp_client_duration_seconds Time from complete client request to its written DNS reply.\n"
+        "# TYPE dnsp_client_duration_seconds histogram\n");
+    if(extra<0 || (size_t)extra>=sizeof(body)-used) {close_metric(c);return;}
+    used+=(size_t)extra;
+    if(!append_histogram(body,sizeof(body),&used,"dnsp_client_duration_seconds","transport","udp",&metrics.client_latency[0]) ||
+       !append_histogram(body,sizeof(body),&used,"dnsp_client_duration_seconds","transport","tcp",&metrics.client_latency[1])) {
         close_metric(c);return;
+    }
+    extra=snprintf(body+used,sizeof(body)-used,
+        "# HELP dnsp_upstream_duration_seconds Duration of each completed upstream attempt.\n"
+        "# TYPE dnsp_upstream_duration_seconds histogram\n");
+    if(extra<0 || (size_t)extra>=sizeof(body)-used) {close_metric(c);return;}
+    used+=(size_t)extra;
+    if(!append_histogram(body,sizeof(body),&used,"dnsp_upstream_duration_seconds",NULL,NULL,&metrics.upstream_latency)) {
+        close_metric(c);return;
+    }
+    extra=snprintf(body+used,sizeof(body)-used,
+        "# HELP dnsp_upstream_phase_duration_seconds Time spent in observed upstream transfer phases.\n"
+        "# TYPE dnsp_upstream_phase_duration_seconds histogram\n");
+    if(extra<0 || (size_t)extra>=sizeof(body)-used) {close_metric(c);return;}
+    used+=(size_t)extra;
+    for(size_t phase=0;phase<PHASE_COUNT;phase++) {
+        if(!append_histogram(body,sizeof(body),&used,"dnsp_upstream_phase_duration_seconds","phase",
+                             phase_labels[phase],&metrics.upstream_phase[phase])) {
+            close_metric(c);return;
+        }
     }
     uint64_t uptime_now=clock_ms();
     extra=snprintf(body+used,sizeof(body)-used,
@@ -2159,6 +2181,7 @@ static void usage(FILE *stream,const char *program) {
             "  -p PORT                     UDP/TCP DNS port, 1..65535 (default 5300)\n"
             "  -s URL                      Upstream DoH URL (default https://cloudflare-dns.com/dns-query)\n"
             "  --backup-upstream URL        Optional DoH endpoint for transport failover\n"
+            "  --failover-primary-share PCT  Primary budget before failover, 1..99 (default 50)\n"
             "  --upstream-hedge-ms MS       Delayed parallel backup, 0 disables (default 0)\n"
             "  --backup-bootstrap-address IP  Numeric address for the backup HTTPS upstream\n"
             "  -m PORT                     Loopback metrics port, 1..65535 (default disabled)\n"
@@ -2190,7 +2213,7 @@ static int dnsp_run(int argc,char **argv) {
     const char *bindips[MAX_LISTENERS]={"127.0.0.1"},*bootstrap_address=NULL;
     size_t bind_count=0;
     const char *backup_address=NULL;
-    bool prefer_h3=false,check_policy=false,policy_options=false,has_deny=false;
+    bool prefer_h3=false,check_policy=false,policy_options=false,has_deny=false,primary_share_set=false;
     int port=5300,metrics_port=0;
     int max_host_connections=8;
     primary.url="https://cloudflare-dns.com/dns-query";
@@ -2204,6 +2227,11 @@ static int dnsp_run(int argc,char **argv) {
         else if(!strcmp(argv[i],"-p") && i+1<argc) port=(int)parse_range(argv[++i],1,65535);
         else if(!strcmp(argv[i],"-s") && i+1<argc) primary.url=argv[++i];
         else if(!strcmp(argv[i],"--backup-upstream") && i+1<argc) backup.url=argv[++i];
+        else if(!strcmp(argv[i],"--failover-primary-share")) {
+            long share=i+1<argc?parse_range(argv[++i],1,99):-1;
+            if(share<0) {fprintf(stderr,"invalid --failover-primary-share (1..99)\n");return 2;}
+            failover_primary_share=share;primary_share_set=true;
+        }
         else if(!strcmp(argv[i],"--upstream-hedge-ms") && i+1<argc) {
             upstream_hedge_ms=parse_range(argv[++i],0,MAX_DOH_TIMEOUT_MS);
             if(upstream_hedge_ms<0) {fprintf(stderr,"invalid --upstream-hedge-ms\n");return 2;}
@@ -2301,6 +2329,9 @@ static int dnsp_run(int argc,char **argv) {
     }
     if(backup_address && !backup.url) {
         fprintf(stderr,"--backup-bootstrap-address requires --backup-upstream\n");return 2;
+    }
+    if(primary_share_set && !backup.url) {
+        fprintf(stderr,"--failover-primary-share requires --backup-upstream\n");return 2;
     }
     if(upstream_hedge_ms && (!backup.url || upstream_hedge_ms>=doh_timeout_ms)) {
         fprintf(stderr,"--upstream-hedge-ms requires --backup-upstream and a delay below --doh-timeout-ms\n");return 2;

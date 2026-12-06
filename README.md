@@ -56,11 +56,11 @@ by the interface. Monitoring an existing service is read-only. Linux packages,
 bundled Windows desktop installers and a Homebrew-based Mac launcher provide
 the platform-specific distribution formats.
 
-Release **v4.13.2-modern** contains 22 deliverables plus `SHA256SUMS`. These include Linux
+Release **v4.13.3-modern** contains 22 deliverables plus `SHA256SUMS`. These include Linux
 daemon/GUI packages, Windows portable ZIPs, resolver/service and bundled desktop
 setup EXEs, matching desktop-runtime source ZIPs, and native macOS archives with
 the Finder app for the Homebrew-based GUI. Each build records its source revision in
-addition to the version number. See the [4.13.2 release notes](docs/releases/4.13.2.md).
+addition to the version number. See the [4.13.3 release notes](docs/releases/4.13.3.md).
 
 [Windows setup guide](docs/WINDOWS.md)
 · [macOS setup guide](docs/MACOS.md)
@@ -272,6 +272,7 @@ Run `./dnsp-modern --help` for the options available in your build.
 | `-p PORT` | DNS listener port, 1–65535 | `5300` |
 | `-s URL` | Upstream DoH endpoint | `https://cloudflare-dns.com/dns-query` |
 | `--backup-upstream URL` | Backup DoH endpoint for eligible transport failures | Disabled |
+| `--failover-primary-share PCT` | Primary share of the available deadline, 1–99; requires a backup | `50` |
 | `--upstream-hedge-ms MS` | Start an eligible parallel backup after this delay (0–60000); requires a backup and a delay below the total timeout | `0` (disabled) |
 | `--backup-bootstrap-address IP` | Numeric address for the backup HTTPS hostname | Resolve the hostname normally |
 | `-m PORT` | Loopback-only metrics port, 1–65535 and different from `-p` | Disabled for manual runs. The packaged service uses `9153`. |
@@ -343,7 +344,7 @@ slower connection and more time for the reply.
 ```
 
 With a backup configured, eligible queries reserve half of the available
-deadline for retry. Optional `--upstream-hedge-ms 150` starts a delayed parallel
+deadline for retry by default. Use `--failover-primary-share` to change the split. Optional `--upstream-hedge-ms 150` starts a delayed parallel
 backup for a slow primary; the first validated DNS reply wins and cancels the
 other attempt. Both attempts share the original deadline. TLS authentication
 of the primary completes before a parallel backup starts. This can disclose
@@ -645,6 +646,7 @@ before supplying a replacement. See
 
 ## Packages and releases
 
+The [4.13.3 release notes](docs/releases/4.13.3.md) cover upstream timing and failover improvements.
 The [4.13.2 release notes](docs/releases/4.13.2.md) cover safer Windows service upgrades.
 The [4.13.1 release notes](docs/releases/4.13.1.md) cover macOS launch diagnostics,
 signed app integrity, Homebrew installation and release pinning.
