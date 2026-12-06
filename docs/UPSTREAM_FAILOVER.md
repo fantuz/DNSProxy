@@ -105,3 +105,19 @@ cancelled losers and currently active extra attempts. Wins are counted by
 `dnsp_upstream_hedge_wins_total{role="primary"|"backup"}`. A win means a validated
 DNS reply won a launched race; failure-driven fallback alone is not a hedge.
 `dnsp_queries_inflight` counts logical queries, rather than both race attempts.
+
+
+### Operator checklist
+
+- If the primary goes slow during connection setup, try adjusting
+  `--failover-primary-share` before enabling parallel requests. That
+  changes the split but not the total request deadline.
+- Use a backup with the same DNS view and compatible filtering. A retry or
+  hedge can disclose a qualifying query to two operators. Use a backup
+  operated by the same provider, or leave the backup disabled, if that
+  disclosure is unacceptable. A winning answer comes from one operator;
+  an accepted AD bit is the answering resolver's assertion, not local DNSSEC
+  validation by DNSProxy.
+- Watch the hedge-started, winner and cancellation counters together. A
+  higher hedge-start rate is upstream load even when client latency improves;
+  test your own latency distribution before enabling it broadly.

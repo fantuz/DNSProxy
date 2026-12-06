@@ -60,10 +60,12 @@ def bootstrap_args(option, url, address):
         pass
     else:
         raise ValueError("Leave the bootstrap IP empty for a numeric HTTPS endpoint")
-    if "%" in address:
-        raise ValueError("Use an unscoped numeric bootstrap IP")
-    ipaddress.ip_address(address)
-    return [option, address]
+    addresses = [part.strip() for part in address.split(",")]
+    if not 1 <= len(addresses) <= 8 or any(not part or "%" in part for part in addresses):
+        raise ValueError("Use 1..8 comma-separated unscoped numeric bootstrap IPs")
+    for part in addresses:
+        ipaddress.ip_address(part)
+    return [option, ",".join(addresses)]
 
 
 def validate_policy(command, cancel):
@@ -129,6 +131,7 @@ class ResolverConfig:
     cache: bool = True
     metrics: bool = True
     padding: bool = False
+    zero_doh_id: bool = False
     http3: bool = False
     backup_enabled: bool = False
     hedge: bool = False
@@ -202,6 +205,8 @@ class ResolverConfig:
                 "--cache-entries",
                 integer(self.cache_entries, 1, 1024, "Cache entries"),
             ]
+        if self.zero_doh_id:
+            command += ["--doh-zero-id"]
         if self.padding:
             command += ["--edns-padding"]
         if self.http3:

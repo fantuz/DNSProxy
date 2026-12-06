@@ -141,6 +141,14 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(parsed.get("--block-response"), "nxdomain")
             self.assertEqual(parsed.number("--blocklist-reload-ms"), 0)
 
+    def test_bootstrap_list_is_validated_and_round_trips_without_spaces(self):
+        config = ResolverConfig(bootstrap="192.0.2.1, 2001:db8::1")
+        parsed = parse_invocation(config.argv())
+        self.assertEqual(parsed.get("--bootstrap-address"), "192.0.2.1,2001:db8::1")
+        for value in ("192.0.2.1,", "192.0.2.1,fe80::1%eth0", ",".join(["::1"] * 9)):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                ResolverConfig(bootstrap=value).argv()
+
     def test_all_running_cli_options_have_a_validated_editor_mapping(self):
         root = Path(__file__).resolve().parents[1]
         source = (root / "dnsp-modern.c").read_text()
@@ -161,6 +169,8 @@ class SettingsTests(unittest.TestCase):
                 allowlist=str(policy),
                 ca_file=str(ca_file),
                 padding=True,
+                zero_doh_id=True,
+                bootstrap="192.0.2.1, 2001:db8::1",
                 http3=True,
                 backup_enabled=True,
                 failover_primary_share="75",

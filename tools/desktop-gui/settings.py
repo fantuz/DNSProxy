@@ -27,9 +27,9 @@ GROUPS = (
         "DoH upstreams",
         (
             ("upstream", "Primary HTTPS URL", "url"),
-            ("bootstrap", "Primary bootstrap IP", "text"),
+            ("bootstrap", "Primary bootstrap IPs", "text"),
             ("backup", "Backup HTTPS URL", "url"),
-            ("backup_bootstrap", "Backup bootstrap IP", "text"),
+            ("backup_bootstrap", "Backup bootstrap IPs", "text"),
             ("failover_primary_share", "Primary deadline share (1–99%)", "text"),
             ("hedge_ms", "Parallel request delay (ms)", "text"),
             ("ca_file", "Custom CA bundle", "file"),
@@ -39,6 +39,7 @@ GROUPS = (
             ("hedge", "Delay and race backup requests"),
             ("http3", "Prefer HTTP/3 with fallback"),
             ("padding", "Pad EDNS requests"),
+            ("zero_doh_id", "Use transaction ID 0 for eligible DoH requests"),
         ),
     ),
     (
@@ -208,7 +209,7 @@ def create_settings_window(parent, config, on_apply, Gtk):
                         )
                     if key in ("bootstrap", "backup_bootstrap"):
                         entry.set_tooltip_text(
-                            "Changing the provider hostname clears its previous IP unless you also edit this field."
+                            "Enter up to eight numeric IPs separated by commas. Changing the provider hostname clears the previous list unless edited."
                         )
                         entry.connect(
                             "changed",

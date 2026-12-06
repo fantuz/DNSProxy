@@ -28,6 +28,7 @@ DEFAULTS = {
     "--bootstrap-address": (),
     "--ca-file": (),
     "--edns-padding": (),
+    "--doh-zero-id": (),
     "--upstream-http": ("auto",),
     "--max-host-connections": ("8",),
     "--tcp-max-per-source": ("32",),
@@ -42,7 +43,7 @@ DEFAULTS = {
     "--blocklist-reload-ms": ("5000",),
     "--udp-reply-max": ("1232",),
 }
-FLAGS = {"--edns-padding"}
+FLAGS = {"--edns-padding", "--doh-zero-id"}
 REPEATABLE = {"-l", "--blocklist", "--allowlist"}
 MAX_RESPONSE = 64 * 1024
 METRIC = re.compile(r"([a-zA-Z_:][a-zA-Z0-9_:]*)(\{([^{}]*)\})?\s+(\S+)(?:\s+\d+)?")
@@ -84,6 +85,7 @@ class Invocation:
             "Metrics listener": bool(self.metrics_port),
             "In-memory DNS cache": self.number("--cache-entries") > 0,
             "EDNS request padding": has("--edns-padding"),
+            "DoH transaction ID normalization": has("--doh-zero-id"),
             "Backup upstream": has("--backup-upstream"),
             "Delayed parallel upstream": self.number("--upstream-hedge-ms") > 0,
             "Primary bootstrap address": has("--bootstrap-address"),

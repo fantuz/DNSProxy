@@ -284,7 +284,7 @@ struct Client {
 struct Query {
     CURL *easy;
     unsigned char *request,*response;
-    size_t req_len,resp_len,resp_cap,padded_len;
+    size_t req_len,resp_len,resp_cap,padded_len,wire_copy_len;
     Upstream *upstream;
     uint64_t failover_deadline_ms,attempt_deadline_ms,attempt_started_ms;
     uint64_t started_ms,hedge_at_ms;
@@ -294,7 +294,7 @@ struct Query {
     struct sockaddr_storage peer;dnsp_socklen_t peer_len;
     UdpLocal udp_local;
     Client *client;uint64_t generation;dnsp_socket_t udp_fd;uint16_t client_id;
-    bool shareable_udp,added_padding,retried_stale;
+    bool shareable_udp,added_padding,retried_stale,zero_upstream_id;
     size_t udp_waiter_count;
     UdpWaiter udp_waiters[MAX_UDP_WAITERS];
     CacheKey cache_key; /* len==0: not cacheable */
@@ -333,7 +333,7 @@ static CURLM *multi;
 static CURL *idle_easies[MAX_IDLE_EASIES];
 static size_t idle_easy_count;
 static Upstream primary,backup;
-static bool edns_padding;
+static bool edns_padding,doh_zero_id;
 static long upstream_http_version=CURL_HTTP_VERSION_1_1;
 static struct curl_slist *doh_headers;
 static const char *ca_file; /* custom CA bundle for upstream TLS verification */
@@ -1104,7 +1104,7 @@ static bool submit_until(const unsigned char *data,size_t len,Client *client,dns
                          const struct sockaddr_storage *peer,dnsp_socklen_t peer_len,UdpLocal local,
                          uint64_t deadline_ms,Upstream *endpoint,uint64_t request_started_ms);
 static void retry_udp_waiters(const Query *q,size_t count) {
-    /* Coalescing accepts only plain, single-question address queries. */
+    /* Coalescing accepts only plain, single-question cacheable queries. */
     unsigned char request[CACHE_MAX_QUERY];
     memcpy(request,q->request,q->req_len);
     for(size_t i=0;i<count;i++) {
@@ -1121,7 +1121,8 @@ static bool start_upstream(Query *q,long timeout_ms) {
     Upstream *endpoint=q->upstream;
     long version=endpoint->loopback_http?CURL_HTTP_VERSION_1_1:upstream_http_version;
     q->added_padding=q->padded_len && !endpoint->loopback_http;
-    const unsigned char *post=q->added_padding?q->request+q->req_len:q->request;
+    const unsigned char *post=(q->added_padding || (q->zero_upstream_id && !endpoint->loopback_http))
+        ?q->request+q->req_len:q->request;
     size_t post_len=q->added_padding?q->padded_len:q->req_len;
     q->cache_headers=(CacheHeaders){.max_age=UINT32_MAX};
     q->attempt_started_ms=clock_ms();
@@ -1276,7 +1277,7 @@ static void hedge_tick(uint64_t now) {
         other->resp_len=other->resp_cap=0;other->cache_key.len=0;
         other->upstream=&backup;other->shareable_udp=false;other->udp_waiter_count=0;
         other->hedge_peer=NULL;other->hedge_secondary=true;other->retried_stale=false;
-        size_t bytes=q->req_len+q->padded_len;
+        size_t bytes=q->req_len+q->wire_copy_len;
         other->request=malloc(bytes);
         if(!other->request) {free(other);metrics.hedges_suppressed++;continue;}
         memcpy(other->request,q->request,bytes);
@@ -1395,8 +1396,10 @@ static void complete(Query *q,CURLcode code,bool deadline_expired) {
     else if(code!=CURLE_OK) failure=LOG_TRANSPORT;
     else if(!success_status) failure=LOG_STATUS;
     else if(!dns_content_type(content_type)) failure=LOG_CONTENT;
-    else if(q->resp_len<DNS_HEADER || be16(q->response)!=be16(q->request) ||
-            dns_parse(q->response,q->resp_len,&q->info,&response)!=DNS_OK) failure=LOG_DNS;
+    else if(q->resp_len<DNS_HEADER ||
+            be16(q->response)!=(q->zero_upstream_id && !q->upstream->loopback_http?0:q->client_id) ||
+            dns_parse(q->response,q->resp_len,&q->info,&response)!=DNS_OK ||
+            (q->zero_upstream_id && !q->upstream->loopback_http && response.message_signature)) failure=LOG_DNS;
     bool denied_name=policy_query_blocked(&q->info);
     int filtered=denied_name?1:0;
     if(!filtered && failure==LOG_COUNT) {
@@ -1415,6 +1418,10 @@ static void complete(Query *q,CURLcode code,bool deadline_expired) {
     } else if(failure==LOG_COUNT) {
         finish_hedge(q,true);
         strip_doh_padding(q,&response);
+        if(q->zero_upstream_id && !q->upstream->loopback_http) {
+            q->response[0]=(unsigned char)(q->client_id>>8);
+            q->response[1]=(unsigned char)q->client_id;
+        }
         metrics.upstream_ok++;q->upstream->replies++;
         uint64_t age_ms=doh_response_age_ms(&q->cache_headers,seconds);
         bool reusable=status==200 && !q->cache_headers.blocked && !response.message_signature &&
@@ -1491,11 +1498,12 @@ static bool submit_until(const unsigned char *data,size_t len,Client *client,dns
         }
         metrics.cache_misses++;
     }
-    /* Share only unsigned UDP address queries without additional records. */
+    /* Share only unsigned UDP cacheable types without additional records. */
     pending.shareable_udp=!deadline_ms && !client &&
                           ((pending.peer.ss_family==AF_INET && peer_len==sizeof(struct sockaddr_in)) ||
                            (pending.peer.ss_family==AF_INET6 && peer_len==sizeof(struct sockaddr_in6))) &&
-                          !be16(data+10) && (address_type(info.qtype) && plain_query(data,&info));
+                          !be16(data+10) && (address_type(info.qtype) || binding_type(info.qtype)) &&
+                          plain_query(data,&info);
     if(pending.shareable_udp && join_udp_query(&pending,data)) {
         metrics.udp_queries_coalesced++;
         record_client_query(NULL);
@@ -1521,13 +1529,19 @@ static bool submit_until(const unsigned char *data,size_t len,Client *client,dns
     *q=pending;
     bool https=!endpoint->loopback_http || (q->failover_deadline_ms && !backup.loopback_http);
     size_t extra=edns_padding && https?edns_padding_size(data,len,&info):0;
-    q->request=malloc(len+(extra?len+extra:0));
+    q->zero_upstream_id=doh_zero_id && https && !info.message_signature && failover_eligible(data,&info);
+    q->wire_copy_len=extra || q->zero_upstream_id ? len+extra : 0;
+    q->request=malloc(len+q->wire_copy_len);
     if(!q->request) {free(q);goto setup_failure;}
     memcpy(q->request,data,len);
     if(extra) {
         /* Keep the original wire key and question for cache and reply handling. */
         write_padded_query(q->request+len,data,len,&info,extra);
         q->padded_len=len+extra;
+    } else if(q->zero_upstream_id) memcpy(q->request+len,data,len);
+    if(q->zero_upstream_id) {
+        q->request[len]=0;
+        q->request[len+1]=0;
     }
     if(!start_upstream(q,timeout_ms)) {free_query(q);goto reject;}
     if(client) tcp_track(client,q->client_id);
@@ -1596,6 +1610,9 @@ static dnsp_socket_t listener(const char *role,int type,const char *bindip,int p
     int family=address->ai_family;
     bool wildcard=family==AF_INET ? ((struct sockaddr_in*)address->ai_addr)->sin_addr.s_addr==htonl(INADDR_ANY)
         : IN6_IS_ADDR_UNSPECIFIED(&((struct sockaddr_in6*)address->ai_addr)->sin6_addr);
+    bool local=family==AF_INET
+        ? (ntohl(((struct sockaddr_in*)address->ai_addr)->sin_addr.s_addr)>>24)==127
+        : IN6_IS_ADDR_LOOPBACK(&((struct sockaddr_in6*)address->ai_addr)->sin6_addr);
     dnsp_socket_t fd=socket(family,type,0);
     if(fd!=DNSP_BAD_SOCKET) {
         int only=1;
@@ -1603,7 +1620,12 @@ static dnsp_socket_t listener(const char *role,int type,const char *bindip,int p
                      (family!=AF_INET6 || setsockopt(fd,IPPROTO_IPV6,IPV6_V6ONLY,(const char*)&only,sizeof(only))==0) &&
                      (type!=SOCK_DGRAM || dnsp_udp_prepare(fd,family,wildcard));
         if(options && nonblock(fd)==0 && bind(fd,address->ai_addr,(dnsp_socklen_t)address->ai_addrlen)==0 &&
-           (type!=SOCK_STREAM || listen(fd,128)==0)) {freeaddrinfo(address);return fd;}
+           (type!=SOCK_STREAM || listen(fd,128)==0)) {
+            if(!local && !strcmp(role,"dns_udp"))
+                fprintf(stderr,"level=warning event=dns_exposure address=%s port=%d action=restrict_clients_in_firewall\n",
+                        bindip,port);
+            freeaddrinfo(address);return fd;
+        }
     }
     int error=dnsp_socket_error();
     freeaddrinfo(address);
@@ -2107,18 +2129,32 @@ static void expire_clients(uint64_t now,uint64_t idle_ms) {
     for(size_t i=0;i<MAX_METRICS_CLIENTS;i++) if(metric_clients[i].fd!=DNSP_BAD_SOCKET &&
        now-metric_clients[i].last_ms>METRICS_IDLE_MS) close_metric(&metric_clients[i]);
 }
-static bool configure_bootstrap(Upstream *endpoint,const char *address) {
+/* One CURLOPT_RESOLVE entry per origin: a later entry for the same host:port
+ * would replace the earlier one. Require numeric, unscoped addresses. */
+static bool configure_bootstrap(Upstream *endpoint,const char *addresses) {
     struct in_addr addr4;
     struct in6_addr addr6;
-    bool ipv6=inet_pton(AF_INET6,address,&addr6)==1;
-    if(!ipv6 && inet_pton(AF_INET,address,&addr4)!=1) return false;
     if(endpoint->host[0]=='[' || inet_pton(AF_INET,endpoint->host,&addr4)==1) return false;
-
-    char entry[512];
-    int n=snprintf(entry,sizeof(entry),"%s:%s:%s%s%s",endpoint->host,endpoint->port,
-                   ipv6?"[":"",address,ipv6?"]":"");
+    char entry[1024];
+    int n=snprintf(entry,sizeof(entry),"%s:%s:",endpoint->host,endpoint->port);
     if(n<0 || (size_t)n>=sizeof(entry)) return false;
-
+    size_t used=(size_t)n,count=0;
+    const char *part=addresses;
+    for(;;) {
+        const char *comma=strchr(part,',');
+        size_t len=comma?(size_t)(comma-part):strlen(part);
+        char ip[INET6_ADDRSTRLEN];
+        if(!len || len>=sizeof(ip) || ++count>8) return false;
+        memcpy(ip,part,len);ip[len]='\0';
+        bool ipv6=inet_pton(AF_INET6,ip,&addr6)==1;
+        if(!ipv6 && inet_pton(AF_INET,ip,&addr4)!=1) return false;
+        n=snprintf(entry+used,sizeof(entry)-used,"%s%s%s%s",count==1?"":",",
+                   ipv6?"[":"",ip,ipv6?"]":"");
+        if(n<0 || (size_t)n>=sizeof(entry)-used) return false;
+        used+=(size_t)n;
+        if(!comma) break;
+        part=comma+1;
+    }
     endpoint->bootstrap=curl_slist_append(NULL,entry);
     return endpoint->bootstrap!=NULL;
 }
@@ -2141,7 +2177,7 @@ static bool configure_upstream(Upstream *endpoint,const char *bootstrap_address)
 }
 static bool configure_upstreams(const char *primary_address,const char *backup_address,bool prefer_h3) {
     if(!configure_upstream(&primary,primary_address)) {
-        if(primary_address) fprintf(stderr,"--bootstrap-address requires a numeric IP and an HTTPS upstream hostname\n");
+        if(primary_address) fprintf(stderr,"--bootstrap-address requires 1..8 comma-separated numeric IPs and an HTTPS upstream hostname\n");
         else fprintf(stderr,"invalid upstream (only HTTPS or loopback HTTP test endpoint)\n");
         return false;
     }
@@ -2183,9 +2219,10 @@ static void usage(FILE *stream,const char *program) {
             "  --backup-upstream URL        Optional DoH endpoint for transport failover\n"
             "  --failover-primary-share PCT  Primary budget before failover, 1..99 (default 50)\n"
             "  --upstream-hedge-ms MS       Delayed parallel backup, 0 disables (default 0)\n"
-            "  --backup-bootstrap-address IP  Numeric address for the backup HTTPS upstream\n"
+            "  --backup-bootstrap-address IP  Numeric IP or comma-separated list for the backup HTTPS upstream\n"
             "  -m PORT                     Loopback metrics port, 1..65535 (default disabled)\n"
-            "  --bootstrap-address IP      Numeric IPv4 or IPv6 address for the HTTPS upstream\n"
+            "  --bootstrap-address IP      Numeric IP or comma-separated list for the HTTPS upstream\n"
+            "  --doh-zero-id                Use DNS ID 0 for eligible HTTPS requests (opt-in)\n"
             "  --edns-padding               Pad eligible upstream HTTPS DNS queries to 128-byte blocks\n"
             "  --ca-file PEM                CA bundle for upstream TLS verification\n"
             "  --upstream-http MODE          auto (default) or prefer-h3 (HTTPS with fallback)\n"
@@ -2244,6 +2281,7 @@ static int dnsp_run(int argc,char **argv) {
         else if(!strcmp(argv[i],"-m") && i+1<argc) metrics_port=(int)parse_range(argv[++i],1,65535);
         else if(!strcmp(argv[i],"--ca-file") && i+1<argc) ca_file=argv[++i];
         else if(!strcmp(argv[i],"--edns-padding")) edns_padding=true;
+        else if(!strcmp(argv[i],"--doh-zero-id")) doh_zero_id=true;
         else if((!strcmp(argv[i],"--blocklist") || !strcmp(argv[i],"--allowlist")) && i+1<argc) {
             bool allow=!strcmp(argv[i],"--allowlist");
             if(policy_config.count==POLICY_MAX_FILES) {fprintf(stderr,"too many policy files (maximum 64)\n");return 2;}
