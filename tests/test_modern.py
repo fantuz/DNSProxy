@@ -925,6 +925,37 @@ class Tests(unittest.TestCase):
                     self.assertEqual(self.metric(self.metrics(), key) - self.metric(before, key),
                                      2 if expected_rcode else 12)
 
+    def test_coalesces_plain_service_binding_queries_without_sharing_across_types(self):
+        gate = threading.Event()
+        self.server.coalesce_gate = gate
+        before = self.metrics()
+        coalesced, upstream = 'dnsp_udp_queries_coalesced_total', 'dnsp_upstream_requests_total'
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+            client.settimeout(4)
+            packets = {}
+            for kind, ident in ((64, 411), (64, 412), (65, 413), (65, 414)):
+                packet = query(kind, ident=ident)
+                packet = packet[:12] + b'\x08coalesce' + packet[16:]
+                packets[ident] = packet
+                client.sendto(packet, ('127.0.0.1', self.port))
+            try:
+                deadline = time.monotonic() + 3
+                while time.monotonic() < deadline:
+                    now = self.metrics()
+                    if (self.metric(now, coalesced) - self.metric(before, coalesced) == 2 and
+                            self.metric(now, upstream) - self.metric(before, upstream) == 2):
+                        break
+                    time.sleep(.01)
+                else:
+                    self.fail('expected one upstream transfer per service-binding type')
+            finally:
+                gate.set()
+            for _ in range(4):
+                reply = client.recv(4096)
+                ident = struct.unpack_from('!H', reply)[0]
+                self.assertEqual(reply, make_response(packets.pop(ident)))
+            self.assertFalse(packets)
+
     def test_coalesced_no_store_response_retries_waiter(self):
         gate = threading.Event()
         self.server.coalesce_gate = gate
@@ -1446,7 +1477,20 @@ class Tests(unittest.TestCase):
                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=2)
                 self.assertEqual(r.returncode, 2, r.stderr)
 
-    def isolated_udp(self, upstream, *args, env, packet=QUERY):
+    def test_non_loopback_dns_listener_warns_without_changing_access(self):
+        logs = []
+        upstream = f'http://127.0.0.1:{self.server.server_port}/dns-query'
+        for bind, warn in (('0.0.0.0', True), ('127.0.0.1', False)):
+            with self.subTest(bind=bind):
+                logs.clear()
+                response = self.isolated_udp(upstream, '-l', bind, env=os.environ,
+                                             log_capture=logs)
+                self.assertEqual(response, make_response(QUERY))
+                self.assertEqual(b'event=dns_exposure' in logs[0], warn)
+                if warn:
+                    self.assertIn(b'action=restrict_clients_in_firewall', logs[0])
+
+    def isolated_udp(self, upstream, *args, env, packet=QUERY, log_capture=None):
         port, _ = unused_ports()
         with tempfile.TemporaryFile() as logfile:
             proc = spawn_proxy([str(BINARY), '-p', str(port), '-s', upstream, *args],
@@ -1474,7 +1518,10 @@ class Tests(unittest.TestCase):
                     proc.kill()
                     proc.wait(timeout=3)
                 logfile.seek(0)
-                self.assertEqual(proc.returncode, 0, logfile.read())
+                log = logfile.read()
+                self.assertEqual(proc.returncode, 0, log)
+                if log_capture is not None:
+                    log_capture.append(log)
 
     def test_doh_deadlines(self):
         upstream = f'http://127.0.0.1:{self.server.server_port}/dns-query'
@@ -1859,6 +1906,8 @@ class Tests(unittest.TestCase):
                     data = self.rfile.read(int(self.headers['Content-Length']))
                     self.server.received.append(data)
                     reply = make_response(data)
+                    if getattr(self.server, 'nonzero_id', False):
+                        reply = b'\x00\x01' + reply[2:]
                     self.send_response_only(200)
                     self.send_header('Content-Type', 'application/dns-message')
                     self.send_header('Content-Length', str(len(reply)))
@@ -1879,8 +1928,34 @@ class Tests(unittest.TestCase):
                                                        '--bootstrap-address', '127.0.0.1', env=env)
                             self.assertEqual(answer[3] & 15, rcode)
                     url = f'https://dnsp-bootstrap.invalid:{server.server_port}/dns-query'
+                    # The first IPv4 loopback has no listener at this port.
+                    answer = self.isolated_udp(url, '--ca-file', cert, '--bootstrap-address',
+                                               '127.0.0.2,127.0.0.1', '--doh-zero-id', env=env)
+                    self.assertEqual(server.received[-1][:2], b'\0\0')
+                    self.assertEqual(answer, make_response(QUERY))
+                    server.nonzero_id = True
+                    try:
+                        answer = self.isolated_udp(url, '--ca-file', cert, '--bootstrap-address',
+                                                   '127.0.0.1', '--doh-zero-id', env=env)
+                        self.assertEqual(answer[:2], QUERY[:2])
+                        self.assertEqual(answer[3] & 15, 2)  # Mismatched upstream ID.
+                    finally:
+                        server.nonzero_id = False
+                    empty_opt = query(edns=1232, ident=0xa2bf)
+                    answer = self.isolated_udp(url, '--ca-file', cert, '--bootstrap-address',
+                                               '127.0.0.1', '--doh-zero-id', '--edns-padding',
+                                               env=env, packet=empty_opt)
+                    self.assertEqual(server.received[-1][:2], b'\0\0')
+                    self.assertEqual(len(server.received[-1]) % 128, 0)
+                    self.assertEqual(answer, make_response(empty_opt))
                     option = struct.pack('!HH', 65000, 2) + b'ok'
                     unpadded = edns_options(query(edns=1232), option)
+                    # An option with unknown semantics retains the original ID.
+                    answer = self.isolated_udp(url, '--ca-file', cert, '--bootstrap-address',
+                                               '127.0.0.1', '--doh-zero-id', env=env,
+                                               packet=unpadded)
+                    self.assertEqual(server.received[-1], unpadded)
+                    self.assertEqual(answer, make_response(unpadded))
                     padded = edns_options(unpadded[:-len(option)], option + padding_option(9))
                     expected = edns_options(unpadded[:-len(option)],
                                             option + padding_option(128 - len(unpadded)))
@@ -1902,6 +1977,10 @@ class Tests(unittest.TestCase):
     def test_reject_invalid_bootstrap_options(self):
         for args in (['--bootstrap-address'],
                      ['--bootstrap-address', 'resolver.invalid'],
+                     ['--bootstrap-address', '127.0.0.1,'],
+                     ['--bootstrap-address', '127.0.0.1,,::1'],
+                     ['--bootstrap-address', '127.0.0.1,fe80::1%eth0'],
+                     ['--bootstrap-address', ','.join(['127.0.0.1'] * 9)],
                      ['--bootstrap-address', '127.0.0.1', '-s', 'http://127.0.0.1/dns-query']):
             with self.subTest(args=args):
                 proc = subprocess.run([str(BINARY), *args], timeout=3,

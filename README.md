@@ -274,9 +274,10 @@ Run `./dnsp-modern --help` for the options available in your build.
 | `--backup-upstream URL` | Backup DoH endpoint for eligible transport failures | Disabled |
 | `--failover-primary-share PCT` | Primary share of the available deadline, 1–99; requires a backup | `50` |
 | `--upstream-hedge-ms MS` | Start an eligible parallel backup after this delay (0–60000); requires a backup and a delay below the total timeout | `0` (disabled) |
-| `--backup-bootstrap-address IP` | Numeric address for the backup HTTPS hostname | Resolve the hostname normally |
+| `--backup-bootstrap-address IP[,IP…]` | Up to eight numeric addresses for the backup HTTPS hostname | Resolve the hostname normally |
 | `-m PORT` | Loopback-only metrics port, 1–65535 and different from `-p` | Disabled for manual runs. The packaged service uses `9153`. |
-| `--bootstrap-address IP` | Numeric IPv4 or unbracketed IPv6 address for an HTTPS upstream hostname | Resolve the hostname normally |
+| `--bootstrap-address IP[,IP…]` | Up to eight IPv4 or unbracketed IPv6 addresses for an HTTPS upstream hostname | Resolve the hostname normally |
+| `--doh-zero-id` | Use transaction ID 0 for eligible upstream HTTPS queries and restore the client ID locally | Disabled |
 | `--edns-padding` | Pad eligible upstream HTTPS DNS queries to a multiple of 128 bytes | Disabled |
 | `--ca-file PEM` | CA certificate bundle for upstream TLS verification | libcurl's default CA bundle |
 | `--upstream-http MODE` | `auto` for HTTP/2 with HTTP/1.1 fallback, or `prefer-h3` for HTTP/3 with TCP fallback | `auto` |
@@ -307,11 +308,17 @@ bootstrap the HTTPS connection without consulting the system resolver:
 ./dnsp-modern -s https://cloudflare-dns.com/dns-query --bootstrap-address 1.1.1.1
 ```
 
-`--bootstrap-address IP` accepts one numeric IPv4 or unbracketed IPv6 address
-for an HTTPS upstream hostname. It connects directly to that address, bypassing
-proxy environment settings, while keeping the URL hostname for TLS and HTTP.
-Choose an address served by your DoH provider and update it if the provider
-changes addresses.
+`--bootstrap-address` accepts one to eight comma-separated numeric IPv4 or
+unbracketed IPv6 addresses for an HTTPS upstream hostname. Use only addresses
+for the same provider hostname. libcurl can try another supplied address
+within the existing connection deadline. The pin bypasses proxy environment
+settings and system DNS; TLS and HTTP still use the URL hostname. This is not a
+periodic re-bootstrap: update the list if the provider changes addresses.
+
+A non-loopback DNS listener logs a startup warning. It still accepts clients
+allowed by the host network, so restrict UDP and TCP access with your firewall
+and don't expose the listener directly to the internet. The warning does not
+enforce an ACL or an upstream request limit per client.
 
 #### Optional upstream HTTP/3
 
@@ -365,6 +372,17 @@ use message signatures, lack a suitable OPT record, or would exceed the DNS
 message limit pass through as sent. The proxy removes response padding from an
 unsigned final EDNS(0) OPT when it added the request padding itself.
 [RFC 8467](https://www.rfc-editor.org/rfc/rfc8467.html#section-4.1)
+
+Padding does not anonymize a query. In particular, it does not strip client
+subnet (ECS) or DNS Cookies. Don't deliberately send these options to an
+upstream you don't trust. DNSProxy does not replay option-bearing DNS requests
+to a backup; its default padding setting remains off.
+
+The optional HTTPS-only `--doh-zero-id` follows the
+[RFC 8484 transaction ID recommendation](https://www.rfc-editor.org/rfc/rfc8484.html#section-4.1)
+for unsigned, single-question IN queries with no additional records other
+than an empty OPT. The client gets its original ID back. Signed queries and
+option-bearing queries are not rewritten. DoH still uses POST, not GET.
 
 ```mermaid
 flowchart LR
