@@ -112,6 +112,7 @@ class ResolverConfig:
     cache_entries: str = "256"
     backup: str = "https://dns.google/dns-query"
     backup_bootstrap: str = "8.8.8.8"
+    failover_primary_share: str = "50"
     hedge_ms: str = "100"
     blocklist: str = ""
     ca_file: str = ""
@@ -217,6 +218,11 @@ class ResolverConfig:
             command += bootstrap_args(
                 "--backup-bootstrap-address", self.backup, self.backup_bootstrap
             )
+            share = integer(
+                self.failover_primary_share, 1, 99, "Primary deadline share"
+            )
+            if share != "50":
+                command += ["--failover-primary-share", share]
         limits = (
             (
                 "--max-host-connections",

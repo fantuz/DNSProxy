@@ -30,6 +30,7 @@ GROUPS = (
             ("bootstrap", "Primary bootstrap IP", "text"),
             ("backup", "Backup HTTPS URL", "url"),
             ("backup_bootstrap", "Backup bootstrap IP", "text"),
+            ("failover_primary_share", "Primary deadline share (1–99%)", "text"),
             ("hedge_ms", "Parallel request delay (ms)", "text"),
             ("ca_file", "Custom CA bundle", "file"),
         ),
@@ -200,6 +201,10 @@ def create_settings_window(parent, config, on_apply, Gtk):
                     if kind == "url":
                         entry.set_tooltip_text(
                             "Saved credentials, query parameters and fragments are hidden. Leaving this field unchanged retains the original full URL; editing it replaces that URL."
+                        )
+                    if key == "failover_primary_share":
+                        entry.set_tooltip_text(
+                            "Used only with a backup upstream. A larger percentage leaves less time for the backup after a slow primary attempt."
                         )
                     if key in ("bootstrap", "backup_bootstrap"):
                         entry.set_tooltip_text(
