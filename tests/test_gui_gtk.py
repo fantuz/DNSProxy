@@ -91,7 +91,9 @@ class GuiTests(unittest.TestCase):
         cls.GdkX11 = GdkX11
 
     def setUp(self):
-        self.app = gui.build_application(gui.arguments(["--demo", "--interval", ".5"]))
+        self.app = gui.build_application(
+            gui.arguments(["--demo", "--interval", ".5", "--windowed"])
+        )
         self.app.set_application_id("org.dnsproxy.LinuxMonitor.Test" + uuid.uuid4().hex)
         self.app.register(None)
         self.app.activate()
@@ -365,18 +367,35 @@ class GuiTests(unittest.TestCase):
         self.window.set_default_size(800, 680)
         self.wait_for(lambda: self.window.get_width() <= 810)
 
-        launch = self.window.start_button.get_ancestor(self.Gtk.ScrolledWindow)
-        self.window.notebook.set_current_page(self.window.notebook.page_num(launch))
-        self.pump(0.1)
-        self.assertLessEqual(self.window.get_width(), 810)
-        self.assertEqual(launch.get_hadjustment().get_value(), 0)
-        for control in (self.window.start_button, self.window.stop_button):
-            ok, bounds = control.compute_bounds(launch)
-            self.assertTrue(ok)
-            self.assertGreaterEqual(bounds.get_x(), 0)
-            self.assertLessEqual(
-                bounds.get_x() + bounds.get_width(), launch.get_width()
-            )
+        # Start and Stop must fit and stay mapped while another tab is visible.
+        for page in (0, 3, self.window.notebook.get_n_pages() - 1):
+            self.window.notebook.set_current_page(page)
+            self.pump(0.1)
+            self.assertLessEqual(self.window.get_width(), 810)
+            for control in (self.window.start_button, self.window.stop_button):
+                self.assertTrue(control.get_mapped())
+                self.assertIsNone(control.get_ancestor(self.Gtk.Notebook))
+                ok, bounds = control.compute_bounds(self.window.action_strip)
+                self.assertTrue(ok)
+                self.assertGreaterEqual(bounds.get_x(), 0)
+                self.assertLessEqual(
+                    bounds.get_x() + bounds.get_width(),
+                    self.window.action_strip.get_width(),
+                )
+        self.screenshot("compact-persistent-actions.png")
+
+    def test_windowed_option_and_demo_always_refuses_resolver_launch(self):
+        self.assertFalse(gui.arguments([]).windowed)
+        self.assertTrue(gui.arguments(["--windowed"]).windowed)
+        self.assertFalse(self.window.connection_expander.get_visible())
+        self.assertFalse(self.window.start_button.get_sensitive())
+        self.assertFalse(self.window.stop_button.get_sensitive())
+        # Emitting a signal programmatically skips GTK sensitivity. The actual
+        # callback must still refuse to create a resolver.
+        with patch("owned_process.OwnedResolver") as resolver:
+            self.window.start_button.emit("clicked")
+            resolver.assert_not_called()
+        self.assertIsNone(self.window.owned_process)
 
     def test_quarter_second_sampling_updates_without_a_backlog(self):
         self.window.pause.set_active(True)
@@ -658,7 +677,14 @@ class GuiTests(unittest.TestCase):
                 ("metrics_port", str(metric)),
             ):
                 self.window.launch_entries[key].set_text(value)
-            self.window.start_resolver()
+            self.window.notebook.set_current_page(0)
+            self.assertTrue(self.window.start_button.get_mapped())
+            self.window.launch_entries["port"].set_text("53")
+            self.window.start_button.emit("clicked")
+            self.assertIsNone(self.window.owned_process)
+            self.assertIn("1024", self.window.launch_status.get_text())
+            self.window.launch_entries["port"].set_text(str(port))
+            self.window.start_button.emit("clicked")
             child = self.window.owned_process
             self.assertIsNotNone(child)
             try:
@@ -674,7 +700,9 @@ class GuiTests(unittest.TestCase):
                 )
                 self.window.notebook.set_current_page(3)
                 self.screenshot("launch-resolver.png")
-                self.window.stop_resolver()
+                self.window.notebook.set_current_page(0)
+                self.assertTrue(self.window.stop_button.get_mapped())
+                self.window.stop_button.emit("clicked")
                 self.wait_for(lambda: child.poll() is not None)
                 self.assertIsNone(existing.poll())
                 send_query(existing_port)
