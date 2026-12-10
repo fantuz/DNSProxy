@@ -409,7 +409,10 @@ class NativeScenario:
         self.window = self.app = None
 
     def demo(self):
-        window = self.open("--demo", "--interval", "0.25", "--history", "20")
+        # This scenario exercises explicitly sized windows, not startup state.
+        window = self.open(
+            "--demo", "--interval", "0.25", "--history", "20", "--windowed"
+        )
         wait_for(
             self.context,
             lambda: window.snapshot is not None and window.history,
@@ -482,9 +485,32 @@ class NativeScenario:
         window.chart_series.set_selected(0)
         for width, height in ((1120, 920), (800, 680)):
             resize_window(window, width, height)
-            pump(self.context, 0.25)
-            if width == 800:
-                assert window.get_width() <= 810, window.get_width()
+            wide = width >= 1000
+            try:
+                wait_for(
+                    self.context,
+                    lambda: not window.is_maximized()
+                    and (
+                        window.get_width() >= 1000
+                        if wide
+                        else 0 < window.get_width() <= 810
+                    )
+                    and window.chart.get_width() > 200
+                    and window.latency_chart.get_width() > 200
+                    and window.charts_wide == wide,
+                    f"settled {'wide' if wide else 'compact'} chart allocation",
+                    timeout=5,
+                )
+            finally:
+                self.evidence.setdefault("resize_geometry", []).append(
+                    {
+                        "requested_width": width,
+                        "actual_width": window.get_width(),
+                        "actual_height": window.get_height(),
+                        "maximized": window.is_maximized(),
+                        "charts_wide": window.charts_wide,
+                    }
+                )
             assert window.chart.get_width() > 200
             assert 160 <= window.chart.get_content_height() <= 240
             assert window.latency_chart.get_width() > 200
@@ -550,6 +576,22 @@ class NativeScenario:
                 metric,
             ):
                 window = self.open("--metrics-port", str(metric), "--interval", "0.25")
+                if sys.platform == "win32":
+                    wait_for(
+                        self.context,
+                        window.is_maximized,
+                        "default maximized startup",
+                    )
+                    window.unmaximize()
+                    wait_for(
+                        self.context,
+                        lambda: not window.is_maximized(),
+                        "restore from maximized startup",
+                    )
+                    self.app.activate()
+                    pump(self.context, 0.25)
+                    assert not window.is_maximized()
+                    self.check("maximized startup, restore and reactivation")
                 wait_for(
                     self.context,
                     lambda: window.snapshot is not None and window.snapshot.metrics,

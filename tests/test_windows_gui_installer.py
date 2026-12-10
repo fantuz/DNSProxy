@@ -9,6 +9,7 @@ HB9GUS. See tools/desktop-gui/THIRD_PARTY_NOTICES.txt.
 from contextlib import contextmanager
 import argparse
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -444,10 +445,27 @@ def runtime_environment(gui, state, inherited):
     return environment
 
 
+def stable_module_paths(snapshot, module_path, delay):
+    """Resolve every module in a stable sample; never drop a failed lookup."""
+    failures = []
+    for attempt in range(5):
+        try:
+            before = snapshot()
+            paths = [module_path(handle) for handle in before]
+            if sorted(snapshot()) == sorted(before):
+                return paths
+            failures.append("module list changed while resolving its paths")
+        except OSError as error:
+            failures.append(str(error))
+        if attempt < 4:
+            delay(0.05)
+    raise RuntimeError("No stable native module snapshot: " + "; ".join(failures))
+
+
 def probe_private_runtime(gui, state, environment, original_prefix):
     """Inspect actual native DLL paths after importing GTK, not just PATH."""
-    probe = r"""
-import ctypes, json, os, runpy, sys
+    probe = inspect.getsource(stable_module_paths) + r"""
+import ctypes, json, os, runpy, sys, time
 from ctypes import wintypes
 from pathlib import Path
 gui = Path(os.environ['DNSP_GUI_BUNDLE_ROOT']).resolve()
@@ -466,16 +484,30 @@ kernel.K32EnumProcessModules.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintype
 kernel.K32EnumProcessModules.restype = wintypes.BOOL
 kernel.GetModuleFileNameW.argtypes = [wintypes.HMODULE, wintypes.LPWSTR, wintypes.DWORD]
 kernel.GetModuleFileNameW.restype = wintypes.DWORD
-modules = (wintypes.HMODULE * 2048)()
-needed = wintypes.DWORD()
-assert kernel.K32EnumProcessModules(kernel.GetCurrentProcess(), modules, ctypes.sizeof(modules), ctypes.byref(needed))
-assert needed.value <= ctypes.sizeof(modules)
-loaded = []
-for module in modules[:needed.value//ctypes.sizeof(wintypes.HMODULE)]:
+def snapshot():
+    modules = (wintypes.HMODULE * 2048)()
+    needed = wintypes.DWORD()
+    ctypes.set_last_error(0)
+    if not kernel.K32EnumProcessModules(kernel.GetCurrentProcess(), modules, ctypes.sizeof(modules), ctypes.byref(needed)):
+        raise OSError(f'K32EnumProcessModules failed (Win32 error {ctypes.get_last_error()})')
+    count, remainder = divmod(needed.value, ctypes.sizeof(wintypes.HMODULE))
+    if not count or remainder or count > len(modules):
+        raise OSError(f'K32EnumProcessModules returned invalid snapshot size: {needed.value} bytes')
+    handles = tuple(modules[:count])
+    if None in handles or len(set(handles)) != count:
+        raise OSError('K32EnumProcessModules returned a null or duplicate module handle')
+    return handles
+
+def module_path(module):
     filename = ctypes.create_unicode_buffer(32768)
-    assert kernel.GetModuleFileNameW(module, filename, len(filename))
-    loaded.append(str(Path(filename.value).resolve()))
-assert any('libgtk-4' in Path(path).name.lower() for path in loaded), loaded
+    ctypes.set_last_error(0)
+    length = kernel.GetModuleFileNameW(module, filename, len(filename))
+    if not 0 < length < len(filename):
+        raise OSError(f'GetModuleFileNameW({module:#x}) returned {length} (Win32 error {ctypes.get_last_error()})')
+    return str(Path(filename.value).resolve())
+
+loaded = stable_module_paths(snapshot, module_path, time.sleep)
+assert any('libgtk-4' in Path(path).name.lower() and Path(path).is_relative_to(gui/'runtime') for path in loaded), loaded
 original = os.environ.get('DNSP_ORIGINAL_MSYS_PREFIX')
 if original:
     assert not any(Path(path).is_relative_to(Path(original).resolve()) for path in loaded), loaded
