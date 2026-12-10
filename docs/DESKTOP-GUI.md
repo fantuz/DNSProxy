@@ -44,8 +44,9 @@ Homebrew packages. See the [Mac desktop guide](MACOS-GUI.md).
 
 ## Monitor an existing resolver
 
-Enable the resolver's loopback metrics listener with `-m PORT`, then enter that
-port under **Local metrics port** and select **Connect**. **Disconnect** stops
+The monitor opens maximized. Use the window's Restore control to resize it, or launch the GUI with `--windowed` to start at its normal size. The **Monitor** and **GUI-owned resolver** action groups stay visible above the tabs and wrap on narrower windows.
+
+Enable the resolver's loopback metrics listener with `-m PORT`, then expand **Monitoring connection**, enter the port under **Local metrics port**, and select **Connect**. **Disconnect** stops
 monitoring that endpoint. It does not stop a separately started resolver.
 Requests go only to `127.0.0.1`; HTTP proxies and redirects are not followed.
 
@@ -97,7 +98,7 @@ spaces in a path remain part of that argument. Listener addresses can be
 separated by commas or newlines. Values are validated against CLI bounds and
 deadline dependencies before a new process is launched.
 
-Use **Start resolver** in the Launch resolver tab. The default is DNS port 5300
+Use **Start resolver** in the persistent action strip. The **Launch resolver** tab still shows launch options and a validated command preview. Start and Stop are available on every tab, and the status below them shows launch and stop results. The default is DNS port 5300
 with loopback metrics on 9090, avoiding a conflict with a service on port 53.
 Linux/macOS ordinary-user launches require ports at least 1024; Windows permits
 lower ports when they are available. Options apply only to the next owned launch.
