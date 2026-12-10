@@ -1960,11 +1960,12 @@ def build_application(options):
             self.window = None
 
         def do_activate(self):
-            if self.window is None:
+            first_open = self.window is None
+            if first_open:
                 self.window = Window(self)
-                if not options.windowed:
-                    self.window.maximize()
             self.window.present()
+            if first_open and not options.windowed:
+                self.window.maximize()
             self.window.refresh.grab_focus()
 
     return Application()
