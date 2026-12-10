@@ -21,11 +21,10 @@ processor or an Apple chip. Download the corresponding
 `dnsp-modern-VERSION-macos-x86_64.tar.gz` or
 `dnsp-modern-VERSION-macos-arm64.tar.gz` and `SHA256SUMS` from the same release.
 In Terminal, open the download directory and set `archive` to the exact
-filename you downloaded. This example verifies the released Apple Silicon copy.
-For Intel, use the filename ending in `-macos-x86_64.tar.gz`.
+filename you downloaded. The placeholder below is for Apple Silicon; replace `VERSION` with the version in your downloaded filename. For Intel, use the exact filename ending in `-macos-x86_64.tar.gz`.
 
 ```sh
-archive=dnsp-modern-4.13.1-macos-arm64.tar.gz
+archive='dnsp-modern-VERSION-macos-arm64.tar.gz'
 expected=$(awk -v f="$archive" '$2 == f {print $1}' SHA256SUMS)
 actual=$(shasum -a 256 "$archive") && [ "${actual%% *}" = "$expected" ] && echo "Archive verified"
 ```
@@ -106,10 +105,7 @@ reversible DNS configuration, use [Persistent launchd service](#persistent-launc
 with the packaged archive; the service helper is installed in `libexec` but not
 linked into your `PATH`.
 
-Run `brew update && brew upgrade dnsp-modern` for a newer release. The formula is
-moved to each release after it is published, so it can trail the
-[releases page](https://github.com/fantuz/DNSProxy/releases) by the time it takes to
-merge the pin. `brew uninstall dnsp-modern` removes it.
+Run `brew update`, then `brew info fantuz/dnsproxy/dnsp-modern` to check what the tap offers. Use `brew upgrade fantuz/dnsproxy/dnsp-modern` once the version you want is available. The [formula](../Formula/dnsp-modern.rb) is pinned independently of the [latest GitHub download](https://github.com/fantuz/DNSProxy/releases/latest#downloads), and its update may still be under review. Use the verified native archive if you need the new release before the formula pin lands. `brew uninstall dnsp-modern` removes the formula installation.
 
 CI builds the formula from its pinned tag and from each pull request's sources on
 Apple Silicon and Intel, runs its test, and checks the app's signature and that
