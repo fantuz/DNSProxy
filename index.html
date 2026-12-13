@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DNSProxy · fantuz</title>
+<meta name="description" content="Follow a DNS query from a local application to a DNS-over-HTTPS resolver and back. Meet the forwarder and its desktop monitor.">
+<style>
+:root{--ink:#1c1c1b;--paper:#f7f6f0;--line:#cac9c3;--sub:#50514d;--accent:#829bff}
+*{box-sizing:border-box}
+body{background:var(--paper);color:var(--ink);font:16px 'Helvetica Neue',Arial,sans-serif;margin:0}
+header,main,footer{width:min(90%,1240px);margin:auto}
+header,footer,.brand,.links{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{height:81px;border-bottom:1px solid;font-size:15px;font-weight:bold;letter-spacing:-.4px}
+.brand b{font-size:25px;letter-spacing:-1.5px}
+.brand span{font-weight:400;color:var(--sub)}
+a{color:inherit;text-decoration:none}
+a:hover{text-decoration:underline;text-underline-offset:4px}
+:focus-visible{outline:3px solid #3347dd;outline-offset:4px}
+.hero{display:grid;grid-template-columns:1fr 1.1fr;align-items:center;gap:5%;padding:clamp(44px,5vw,80px) 0}
+.hero svg{display:block;border-radius:11px;width:100%;height:auto}
+.tag,small{font:600 12px/1.5 Consolas,'Courier New',monospace;letter-spacing:.065em;text-transform:uppercase}
+.tag:before{content:'';display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--accent);margin-right:9px}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(55px,7.2vw,100px);letter-spacing:-.068em;line-height:1.04;margin:14px 0 18px}
+h1 span{color:#3147dd}
+p{font-size:17px;line-height:1.55;letter-spacing:-.18px;color:var(--sub);max-width:66ch}
+.hero p{max-width:45ch;font-size:clamp(17px,1.55vw,21px);line-height:1.4;letter-spacing:-.4px}
+.cta{display:inline-block;background:var(--ink);color:var(--paper);padding:15px 23px;border-radius:32px;font-weight:600;font-size:15px;margin-top:26px}
+.cta:hover,.links a:hover{background:var(--accent);color:var(--ink);text-decoration:none}
+.journal,.end{border-top:1px solid var(--ink);display:grid;grid-template-columns:30% 1fr;gap:8%;padding:45px 0}
+h2{font-size:clamp(32px,3.4vw,48px);letter-spacing:-.056em;line-height:1.02}
+aside p{margin-top:20px;font-size:16px;max-width:33ch}
+article+article{border-top:1px solid var(--line);margin-top:32px;padding-top:32px}
+small{display:inline-block;padding:4px 9px;background:var(--accent);border-radius:4px}
+h3{font-size:clamp(24px,2.25vw,32px);letter-spacing:-.046em;line-height:1.12;margin:16px 0 10px}
+article a{font-size:15px;display:inline-block;font-weight:600;margin-top:15px;letter-spacing:-.2px}
+.links{justify-content:start;gap:8px;margin-top:18px}
+.links a{font-size:14px;padding:12px 16px;border:1px solid var(--line);border-radius:30px}
+footer{border-top:1px solid var(--line);padding:25px 0 45px;color:var(--sub);font-size:14px}
+@media(max-width:860px){.hero{grid-template-columns:1fr;gap:30px}.hero p{max-width:55ch}h1{font-size:clamp(42px,10vw,78px)}.journal,.end{grid-template-columns:1fr;gap:25px;padding:32px 0}aside p{max-width:60ch;margin-top:12px}header{height:65px;font-size:14px}.brand{gap:7px}.brand b{font-size:21px}.hero{padding:36px 0}p{font-size:16px}.cta{margin-top:20px}}
+@media(max-width:390px){.brand span{font-size:12px}header{gap:6px;font-size:13px}.tag{letter-spacing:0}}
+</style>
+</head>
+<body>
+<header><a class="brand" href="../"><b>← fantuz</b> <span>/ &nbsp; Browser Studio</span></a><a href="https://github.com/fantuz/DNSProxy">GitHub ↗</a></header>
+<main>
+<section class="hero">
+<div><div class="tag">Network guide</div>
+<h1>DNSProxy<span>.</span></h1>
+<p>Follow a DNS query from a local application to a DNS-over-HTTPS resolver and back. Meet the forwarder and its desktop monitor.</p>
+<a class="cta" href="https://github.com/fantuz/DNSProxy/releases/latest">Get DNSProxy &nbsp; ↗</a></div>
+<svg aria-hidden="true" viewBox="0 0 480 270"><rect width="480" height="270" fill="#3147dd"/>
+<g fill="none" stroke="#fffbeb" stroke-width="2">
+<path d="M0 24H65L140 104H340L415 24H480"/><path d="M0 61H65L140 114H340L415 61H480"/><path d="M0 98H65L140 124H340L415 98H480"/><path d="M0 135H65L140 134H340L415 135H480"/><path d="M0 172H65L140 144H340L415 172H480"/><path d="M0 209H65L140 154H340L415 209H480"/><path d="M0 246H65L140 164H340L415 246H480"/>
+</g>
+<circle cx="240" cy="135" r="112" fill="#3147dd" stroke="#fffbeb" stroke-width="4"/>
+<g transform="rotate(23 240 135)" stroke="#fffbeb" stroke-width="2.4" fill="none">
+<ellipse cx="240" cy="135" rx="25" ry="112"/><ellipse cx="240" cy="135" rx="46" ry="112"/><ellipse cx="240" cy="135" rx="67" ry="112"/><ellipse cx="240" cy="135" rx="88" ry="112"/>
+<path d="M240 23V247M128 135H352M138 90Q240 120 342 90M138 180Q240 150 342 180M162 55Q240 90 318 55M162 215Q240 180 318 215"/>
+</g>
+<circle cx="240" cy="135" r="29" fill="#ff602e"/><path d="M224 135H255M240 119 256 135 240 151" fill="none" stroke="#191a1e" stroke-width="6"/>
+<g transform="translate(65 0)"><circle cx="0" cy="24" r="8" stroke="#191a1e" stroke-width="3" fill="#ff602e"/><circle cx="0" cy="61" r="8" stroke="#191a1e" stroke-width="3" fill="#fffbeb"/><circle cx="0" cy="98" r="8" stroke="#191a1e" stroke-width="3" fill="#fffbeb"/><circle cx="0" cy="135" r="8" stroke="#191a1e" stroke-width="3" fill="#ff602e"/><circle cx="0" cy="172" r="8" stroke="#191a1e" stroke-width="3" fill="#fffbeb"/><circle cx="0" cy="209" r="8" stroke="#191a1e" stroke-width="3" fill="#fffbeb"/><circle cx="0" cy="246" r="8" stroke="#191a1e" stroke-width="3" fill="#ff602e"/></g><g transform="translate(415 0)"><circle cx="0" cy="24" r="8" stroke="#191a1e" stroke-width="3" fill="#fffbeb"/><circle cx="0" cy="61" r="8" stroke="#191a1e" stroke-width="3" fill="#ff602e"/><circle cx="0" cy="98" r="8" stroke="#191a1e" stroke-width="3" fill="#fffbeb"/><circle cx="0" cy="135" r="8" stroke="#191a1e" stroke-width="3" fill="#fffbeb"/><circle cx="0" cy="172" r="8" stroke="#191a1e" stroke-width="3" fill="#ff602e"/><circle cx="0" cy="209" r="8" stroke="#191a1e" stroke-width="3" fill="#fffbeb"/><circle cx="0" cy="246" r="8" stroke="#191a1e" stroke-width="3" fill="#fffbeb"/></g>
+<filter id="grain"><feTurbulence type="fractalNoise" baseFrequency=".72" numOctaves="3" stitchTiles="stitch"/></filter><rect width="480" height="270" opacity=".17" filter="url(#grain)" style="mix-blend-mode:multiply"/></svg>
+</section>
+<section class="journal">
+<aside><h2>One lookup, round trip</h2><p>DNSProxy grew out of DNS transport experiments around 2009–2010. The current C forwarder is called dnsp-modern.</p></aside>
+<div>
+<article>
+<small>01 / Client</small><h3>A familiar question</h3>
+<p>An application needs the address of a name such as example.com. The local DNS client sends an ordinary DNS question over UDP or TCP to DNSProxy. Applications can keep using their usual DNS interface.</p>
+<a href="https://github.com/fantuz/DNSProxy/blob/master/docs/TCP_SESSIONS.md">TCP sessions ↗</a>
+</article>
+<article>
+<small>02 / Forwarder</small><h3>A second lookup can be quicker</h3>
+<p>The optional memory cache starts disabled. When it is enabled, DNSProxy can answer an eligible repeat question from a stored response while it is still fresh. Other questions continue to the upstream resolver.</p>
+<a href="https://github.com/fantuz/DNSProxy/blob/master/README.md#optional-in-memory-answer-cache">Cache behaviour ↗</a>
+</article>
+<article>
+<small>03 / Upstream</small><h3>The DNS message travels over HTTPS</h3>
+<p>DNSProxy sends the binary DNS question in an HTTPS POST to the chosen upstream resolver. When HTTP/2 is available, several queries can share a connection. The upstream resolver handles recursion and DNSSEC validation. It can see the questions it receives.</p>
+<a href="https://github.com/fantuz/DNSProxy/blob/master/README.md#architecture-and-protocol-scope">Transport details ↗</a>
+</article>
+<article>
+<small>04 / Return</small><h3>Watch the replies</h3>
+<p>DNSProxy returns the response to the client. In the optional desktop interface you can follow query activity, latency and service statistics. The interface can control a resolver it started. It monitors an existing service in read-only mode.</p>
+<a href="https://github.com/fantuz/DNSProxy/blob/master/docs/DESKTOP-GUI.md">Desktop guide ↗</a>
+</article>
+</div></section>
+<section class="end"><h2>Choose a platform</h2><div><p>Choose a native package for a desktop or server, or use the Debian-based container image. The installation guides cover each platform’s setup and explain how to test the forwarder.</p>
+<div class="links"><a href="https://github.com/fantuz/DNSProxy/blob/master/docs/WINDOWS.md">Windows ↗</a>
+<a href="https://github.com/fantuz/DNSProxy/blob/master/docs/MACOS.md">macOS ↗</a>
+<a href="https://github.com/fantuz/DNSProxy/blob/master/packaging/README-packaging.md">Linux ↗</a>
+<a href="https://github.com/fantuz/DNSProxy/blob/master/docs/CONTAINERS.md">Containers ↗</a>
+<a href="https://github.com/fantuz/DNSProxy/blob/master/docs/README-legacy.md">Project history ↗</a></div>
+</div></section>
+</main>
+<footer><a href="../">← Browser Studio</a><a href="https://github.com/fantuz/DNSProxy">fantuz / DNSProxy ↗</a></footer>
+</body></html>
