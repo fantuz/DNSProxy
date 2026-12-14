@@ -1851,106 +1851,177 @@ static void metric_response(MetricClient *c) {
     uint64_t policy_now=dnsp_clock_ms(true);
     uint64_t policy_age=domain_policy && policy_now>=domain_policy->loaded_ms?
                         (policy_now-domain_policy->loaded_ms)/1000u:0;
-    char body[METRICS_BODY_MAX];int n=snprintf(body,sizeof(body),
+    char body[METRICS_BODY_MAX];size_t used=0;int n;
+    n=snprintf(body+used,sizeof(body)-used,
+        "# HELP dnsp_queries_total Client DNS queries submitted, by client transport.\n"
         "# TYPE dnsp_queries_total counter\n"
         "dnsp_queries_total{transport=\"udp\"} %llu\n"
         "dnsp_queries_total{transport=\"tcp\"} %llu\n"
+        "# HELP dnsp_queries_satisfied_total Complete NOERROR and NXDOMAIN replies written to client sockets.\n"
         "# TYPE dnsp_queries_satisfied_total counter\n"
         "dnsp_queries_satisfied_total %" PRIu64 "\n"
+        "# HELP dnsp_cache_hits_total Client queries answered from the answer cache.\n"
         "# TYPE dnsp_cache_hits_total counter\n"
         "dnsp_cache_hits_total %" PRIu64 "\n"
+        "# HELP dnsp_cache_misses_total Cacheable client queries that needed an upstream request.\n"
         "# TYPE dnsp_cache_misses_total counter\n"
         "dnsp_cache_misses_total %" PRIu64 "\n"
+        "# HELP dnsp_udp_queries_coalesced_total UDP datagrams that joined an active upstream transfer, including retransmits.\n"
         "# TYPE dnsp_udp_queries_coalesced_total counter\n"
         "dnsp_udp_queries_coalesced_total %" PRIu64 "\n"
+        "# HELP dnsp_tcp_connections_accepted_total DNS over TCP connections accepted.\n"
         "# TYPE dnsp_tcp_connections_accepted_total counter\n"
         "dnsp_tcp_connections_accepted_total %llu\n"
+        "# HELP dnsp_tcp_connections_rejected_total DNS over TCP connections closed at admission, by reason.\n"
         "# TYPE dnsp_tcp_connections_rejected_total counter\n"
         "dnsp_tcp_connections_rejected_total{reason=\"source_limit\"} %" PRIu64 "\n"
         "dnsp_tcp_connections_rejected_total{reason=\"capacity\"} %" PRIu64 "\n"
+        "# HELP dnsp_tcp_connections_closed_total DNS over TCP connections closed.\n"
         "# TYPE dnsp_tcp_connections_closed_total counter\n"
         "dnsp_tcp_connections_closed_total %llu\n"
+        "# HELP dnsp_tcp_keepalive_queries_total Queries received on an already used DNS over TCP connection.\n"
         "# TYPE dnsp_tcp_keepalive_queries_total counter\n"
         "dnsp_tcp_keepalive_queries_total %llu\n"
+        "# HELP dnsp_tcp_pipeline_buffered_total Queries buffered behind an earlier query on one TCP connection.\n"
         "# TYPE dnsp_tcp_pipeline_buffered_total counter\n"
         "dnsp_tcp_pipeline_buffered_total %llu\n"
+        "# HELP dnsp_tcp_half_closes_total TCP connections whose client closed its sending side.\n"
         "# TYPE dnsp_tcp_half_closes_total counter\n"
         "dnsp_tcp_half_closes_total %llu\n"
+        "# HELP dnsp_tcp_idle_timeouts_total TCP connections closed after waiting idle for a query.\n"
         "# TYPE dnsp_tcp_idle_timeouts_total counter\n"
-        "dnsp_tcp_idle_timeouts_total %llu\n"
+        "dnsp_tcp_idle_timeouts_total %llu\n",
+        (unsigned long long)metrics.udp_queries, (unsigned long long)metrics.tcp_queries, metrics.queries_satisfied,
+        metrics.cache_hits, metrics.cache_misses, metrics.udp_queries_coalesced,
+        (unsigned long long)metrics.tcp_accepted, metrics.tcp_rejected_source, metrics.tcp_rejected_capacity,
+        (unsigned long long)metrics.tcp_closed, (unsigned long long)metrics.tcp_keepalive_queries,
+        (unsigned long long)metrics.tcp_pipeline_buffered, (unsigned long long)metrics.tcp_half_closes,
+        (unsigned long long)metrics.tcp_idle_timeouts);
+    if(n<0 || (size_t)n>=sizeof(body)-used) {close_metric(c);return;}
+    used+=(size_t)n;
+    n=snprintf(body+used,sizeof(body)-used,
+        "# HELP dnsp_tcp_io_timeouts_total TCP connections closed after a frame read or write deadline.\n"
         "# TYPE dnsp_tcp_io_timeouts_total counter\n"
         "dnsp_tcp_io_timeouts_total %llu\n"
+        "# HELP dnsp_tcp_cancelled_upstream_total Upstream requests cancelled because their TCP client disconnected.\n"
         "# TYPE dnsp_tcp_cancelled_upstream_total counter\n"
         "dnsp_tcp_cancelled_upstream_total %llu\n"
+        "# HELP dnsp_upstream_requests_total Upstream DoH requests submitted.\n"
         "# TYPE dnsp_upstream_requests_total counter\n"
         "dnsp_upstream_requests_total %llu\n"
+        "# HELP dnsp_upstream_success_total Upstream DoH requests that produced a valid DNS reply.\n"
+        "# TYPE dnsp_upstream_success_total counter\n"
         "dnsp_upstream_success_total %llu\n"
+        "# HELP dnsp_upstream_failures_total Upstream DoH requests that failed, including timeouts.\n"
+        "# TYPE dnsp_upstream_failures_total counter\n"
         "dnsp_upstream_failures_total %llu\n"
+        "# HELP dnsp_upstream_timeouts_total Upstream DoH requests that reached their deadline.\n"
+        "# TYPE dnsp_upstream_timeouts_total counter\n"
         "dnsp_upstream_timeouts_total %llu\n"
+        "# HELP dnsp_upstream_endpoint_requests_total Upstream attempts submitted, by endpoint role.\n"
+        "# TYPE dnsp_upstream_endpoint_requests_total counter\n"
         "dnsp_upstream_endpoint_requests_total{role=\"primary\"} %" PRIu64 "\n"
         "dnsp_upstream_endpoint_requests_total{role=\"backup\"} %" PRIu64 "\n"
+        "# HELP dnsp_upstream_endpoint_replies_total Valid upstream replies, by endpoint role.\n"
+        "# TYPE dnsp_upstream_endpoint_replies_total counter\n"
         "dnsp_upstream_endpoint_replies_total{role=\"primary\"} %" PRIu64 "\n"
         "dnsp_upstream_endpoint_replies_total{role=\"backup\"} %" PRIu64 "\n"
+        "# HELP dnsp_upstream_endpoint_failures_total Failed upstream attempts, by endpoint role.\n"
+        "# TYPE dnsp_upstream_endpoint_failures_total counter\n"
         "dnsp_upstream_endpoint_failures_total{role=\"primary\"} %" PRIu64 "\n"
         "dnsp_upstream_endpoint_failures_total{role=\"backup\"} %" PRIu64 "\n"
+        "# HELP dnsp_invalid_queries_total Client queries rejected as malformed.\n"
+        "# TYPE dnsp_invalid_queries_total counter\n"
         "dnsp_invalid_queries_total %llu\n"
+        "# HELP dnsp_invalid_responses_total Upstream replies rejected as invalid.\n"
+        "# TYPE dnsp_invalid_responses_total counter\n"
         "dnsp_invalid_responses_total %llu\n"
-        "dnsp_overload_total %llu\n"
+        "# HELP dnsp_overload_total Queries answered SERVFAIL because capacity or setup failed.\n"
+        "# TYPE dnsp_overload_total counter\n"
+        "dnsp_overload_total %llu\n",
+        (unsigned long long)metrics.tcp_io_timeouts, (unsigned long long)metrics.tcp_cancelled_upstream,
+        (unsigned long long)metrics.upstream_requests, (unsigned long long)metrics.upstream_ok,
+        (unsigned long long)metrics.upstream_failed, (unsigned long long)metrics.upstream_timeouts, primary.requests,
+        backup.requests, primary.replies, backup.replies, primary.failures, backup.failures,
+        (unsigned long long)metrics.invalid_queries, (unsigned long long)metrics.invalid_responses,
+        (unsigned long long)metrics.overload);
+    if(n<0 || (size_t)n>=sizeof(body)-used) {close_metric(c);return;}
+    used+=(size_t)n;
+    n=snprintf(body+used,sizeof(body)-used,
+        "# HELP dnsp_truncated_responses_total UDP replies sent with the TC bit set.\n"
+        "# TYPE dnsp_truncated_responses_total counter\n"
         "dnsp_truncated_responses_total %llu\n"
+        "# HELP dnsp_upstream_new_connections_total Upstream requests that opened a new connection.\n"
+        "# TYPE dnsp_upstream_new_connections_total counter\n"
         "dnsp_upstream_new_connections_total %llu\n"
+        "# HELP dnsp_upstream_reused_requests_total Upstream requests that reused a connection.\n"
+        "# TYPE dnsp_upstream_reused_requests_total counter\n"
         "dnsp_upstream_reused_requests_total %llu\n"
+        "# HELP dnsp_upstream_easy_handles_reused_total Transfers that took a reset easy handle from the idle pool.\n"
         "# TYPE dnsp_upstream_easy_handles_reused_total counter\n"
         "dnsp_upstream_easy_handles_reused_total %" PRIu64 "\n"
+        "# HELP dnsp_upstream_http_responses_total Upstream responses, by negotiated HTTP version.\n"
+        "# TYPE dnsp_upstream_http_responses_total counter\n"
         "dnsp_upstream_http_responses_total{version=\"1\"} %llu\n"
         "dnsp_upstream_http_responses_total{version=\"2\"} %llu\n"
         "dnsp_upstream_http_responses_total{version=\"3\"} %llu\n"
+        "# HELP dnsp_curl_socket_callbacks_total libcurl socket callbacks handled by the event loop.\n"
+        "# TYPE dnsp_curl_socket_callbacks_total counter\n"
         "dnsp_curl_socket_callbacks_total %llu\n"
+        "# HELP dnsp_curl_timer_callbacks_total libcurl timer callbacks handled by the event loop.\n"
+        "# TYPE dnsp_curl_timer_callbacks_total counter\n"
         "dnsp_curl_timer_callbacks_total %llu\n"
+        "# HELP dnsp_curl_timer_fires_total libcurl timers that expired.\n"
+        "# TYPE dnsp_curl_timer_fires_total counter\n"
         "dnsp_curl_timer_fires_total %llu\n"
+        "# HELP dnsp_queries_inflight Logical queries waiting for an upstream reply.\n"
         "# TYPE dnsp_queries_inflight gauge\n"
         "dnsp_queries_inflight %zu\n"
+        "# HELP dnsp_tcp_clients Open DNS over TCP client connections.\n"
+        "# TYPE dnsp_tcp_clients gauge\n"
         "dnsp_tcp_clients %zu\n"
+        "# HELP dnsp_curl_socket_watches Sockets currently watched on behalf of libcurl.\n"
+        "# TYPE dnsp_curl_socket_watches gauge\n"
         "dnsp_curl_socket_watches %zu\n"
+        "# HELP dnsp_blocked_queries_total Queries answered locally by a blocklist rule.\n"
         "# TYPE dnsp_blocked_queries_total counter\n"
         "dnsp_blocked_queries_total %" PRIu64 "\n"
+        "# HELP dnsp_blocked_aliases_total Upstream replies replaced because an alias target matched a blocklist rule.\n"
         "# TYPE dnsp_blocked_aliases_total counter\n"
-        "dnsp_blocked_aliases_total %" PRIu64 "\n"
+        "dnsp_blocked_aliases_total %" PRIu64 "\n",
+        (unsigned long long)metrics.truncated, (unsigned long long)metrics.requests_new_connections,
+        (unsigned long long)metrics.requests_reused_connections, metrics.easy_handles_reused,
+        (unsigned long long)metrics.http1, (unsigned long long)metrics.http2, (unsigned long long)metrics.http3,
+        (unsigned long long)metrics.socket_callbacks, (unsigned long long)metrics.timer_callbacks,
+        (unsigned long long)metrics.timer_fires, active_count-parallel_backups(), tcp_open_count(),
+        curl_socket_count, policy_blocked_queries, policy_blocked_aliases);
+    if(n<0 || (size_t)n>=sizeof(body)-used) {close_metric(c);return;}
+    used+=(size_t)n;
+    n=snprintf(body+used,sizeof(body)-used,
+        "# HELP dnsp_blocklist_entries Loaded policy rules, by action.\n"
         "# TYPE dnsp_blocklist_entries gauge\n"
         "dnsp_blocklist_entries{action=\"deny\"} %zu\n"
         "dnsp_blocklist_entries{action=\"allow\"} %zu\n"
+        "# HELP dnsp_blocklist_generation Generation number of the loaded policy set.\n"
+        "# TYPE dnsp_blocklist_generation gauge\n"
         "dnsp_blocklist_generation %" PRIu64 "\n"
+        "# HELP dnsp_blocklist_memory_bytes Memory used by the loaded policy set.\n"
+        "# TYPE dnsp_blocklist_memory_bytes gauge\n"
         "dnsp_blocklist_memory_bytes %zu\n"
+        "# HELP dnsp_blocklist_age_seconds Seconds since the policy set was loaded.\n"
+        "# TYPE dnsp_blocklist_age_seconds gauge\n"
         "dnsp_blocklist_age_seconds %" PRIu64 "\n"
+        "# HELP dnsp_blocklist_reload_success_total Policy reloads that were applied.\n"
+        "# TYPE dnsp_blocklist_reload_success_total counter\n"
         "dnsp_blocklist_reload_success_total %" PRIu64 "\n"
+        "# HELP dnsp_blocklist_reload_failures_total Policy reloads that were rejected.\n"
+        "# TYPE dnsp_blocklist_reload_failures_total counter\n"
         "dnsp_blocklist_reload_failures_total %" PRIu64 "\n",
-        (unsigned long long)metrics.udp_queries,(unsigned long long)metrics.tcp_queries,
-        metrics.queries_satisfied,metrics.cache_hits,metrics.cache_misses,metrics.udp_queries_coalesced,
-        (unsigned long long)metrics.tcp_accepted,metrics.tcp_rejected_source,metrics.tcp_rejected_capacity,
-        (unsigned long long)metrics.tcp_closed,
-        (unsigned long long)metrics.tcp_keepalive_queries,
-        (unsigned long long)metrics.tcp_pipeline_buffered,
-        (unsigned long long)metrics.tcp_half_closes,
-        (unsigned long long)metrics.tcp_idle_timeouts,
-        (unsigned long long)metrics.tcp_io_timeouts,
-        (unsigned long long)metrics.tcp_cancelled_upstream,
-        (unsigned long long)metrics.upstream_requests,(unsigned long long)metrics.upstream_ok,
-        (unsigned long long)metrics.upstream_failed,(unsigned long long)metrics.upstream_timeouts,
-        primary.requests,backup.requests,primary.replies,backup.replies,primary.failures,backup.failures,
-        (unsigned long long)metrics.invalid_queries,(unsigned long long)metrics.invalid_responses,
-        (unsigned long long)metrics.overload,(unsigned long long)metrics.truncated,
-        (unsigned long long)metrics.requests_new_connections,
-        (unsigned long long)metrics.requests_reused_connections,
-        metrics.easy_handles_reused,
-        (unsigned long long)metrics.http1,(unsigned long long)metrics.http2,
-        (unsigned long long)metrics.http3,(unsigned long long)metrics.socket_callbacks,
-        (unsigned long long)metrics.timer_callbacks,(unsigned long long)metrics.timer_fires,
-        active_count-parallel_backups(),tcp_open_count(),curl_socket_count,
-        policy_blocked_queries,policy_blocked_aliases,
-        domain_policy?domain_policy->deny.count:0,domain_policy?domain_policy->allow.count:0,
-        domain_policy?domain_policy->generation:0,domain_policy?domain_policy->bytes:0,
-        policy_age,policy_reload_ok,policy_reload_failed);
-    if(n<0 || (size_t)n>=sizeof(body)) {close_metric(c);return;}
-    size_t used=(size_t)n;
+        domain_policy?domain_policy->deny.count:0, domain_policy?domain_policy->allow.count:0,
+        domain_policy?domain_policy->generation:0, domain_policy?domain_policy->bytes:0, policy_age,
+        policy_reload_ok, policy_reload_failed);
+    if(n<0 || (size_t)n>=sizeof(body)-used) {close_metric(c);return;}
+    used+=(size_t)n;
     const curl_version_info_data *build=curl_version_info(CURLVERSION_NOW);
     unsigned curl_number=build?build->version_num:0;
     bool h2=build && (build->features&CURL_VERSION_HTTP2),h3=false;
@@ -1958,17 +2029,23 @@ static void metric_response(MetricClient *c) {
     h3=build && (build->features&CURL_VERSION_HTTP3);
 #endif
     int extra=snprintf(body+used,sizeof(body)-used,
+        "# HELP dnsp_build_info Daemon and libcurl version and the built HTTP/2 and HTTP/3 capabilities.\n"
         "# TYPE dnsp_build_info gauge\n"
         "dnsp_build_info{version=\"%s\",libcurl=\"%u.%u.%u\",http2=\"%s\",http3=\"%s\"} 1\n"
+        "# HELP dnsp_upstream_hedges_started_total Parallel backup attempts started by hedging.\n"
         "# TYPE dnsp_upstream_hedges_started_total counter\n"
         "dnsp_upstream_hedges_started_total %" PRIu64 "\n"
+        "# HELP dnsp_upstream_hedges_suppressed_total Hedges not started because of capacity or setup failures.\n"
         "# TYPE dnsp_upstream_hedges_suppressed_total counter\n"
         "dnsp_upstream_hedges_suppressed_total %" PRIu64 "\n"
+        "# HELP dnsp_upstream_hedges_cancelled_total Losing hedge attempts that were cancelled.\n"
         "# TYPE dnsp_upstream_hedges_cancelled_total counter\n"
         "dnsp_upstream_hedges_cancelled_total %" PRIu64 "\n"
+        "# HELP dnsp_upstream_hedge_wins_total Validated replies that won a launched race, by endpoint role.\n"
         "# TYPE dnsp_upstream_hedge_wins_total counter\n"
         "dnsp_upstream_hedge_wins_total{role=\"primary\"} %" PRIu64 "\n"
         "dnsp_upstream_hedge_wins_total{role=\"backup\"} %" PRIu64 "\n"
+        "# HELP dnsp_upstream_hedges_inflight Extra parallel attempts in flight.\n"
         "# TYPE dnsp_upstream_hedges_inflight gauge\n"
         "dnsp_upstream_hedges_inflight %zu\n",
         DNSP_VERSION,(curl_number>>16)&255u,(curl_number>>8)&255u,curl_number&255u,

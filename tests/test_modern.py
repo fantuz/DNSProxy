@@ -1343,6 +1343,39 @@ class Tests(unittest.TestCase):
                 self.assertIn(f'# HELP {name} ', after)
                 self.assertEqual(self.metric(after, name), expected)
 
+    def test_every_metric_family_is_documented_and_typed_once(self):
+        """A scraper can rely on HELP and TYPE before the first sample of each family."""
+        self.udp(query())
+        families, helps, types, order = {}, {}, {}, []
+        for line in self.metrics().splitlines():
+            if line.startswith('# HELP '):
+                name = line.split()[2]
+                self.assertNotIn(name, helps, f'{name} has two HELP lines')
+                self.assertNotIn(name, order, f'HELP for {name} must precede its samples')
+                helps[name] = line
+            elif line.startswith('# TYPE '):
+                _, _, name, kind = line.split()
+                self.assertNotIn(name, types, f'{name} has two TYPE lines')
+                self.assertNotIn(name, order, f'TYPE for {name} must precede its samples')
+                self.assertIn(name, helps, f'{name} has TYPE without HELP')
+                types[name] = kind
+            elif line and not line.startswith('#'):
+                sample = line.split('{')[0].split(' ')[0]
+                family = sample
+                for suffix in ('_bucket', '_sum', '_count'):
+                    if sample.endswith(suffix) and types.get(sample[:-len(suffix)]) == 'histogram':
+                        family = sample[:-len(suffix)]
+                self.assertIn(family, types, f'{sample} has no TYPE line')
+                if not order or order[-1] != family:
+                    self.assertNotIn(family, order, f'samples of {family} are not contiguous')
+                    order.append(family)
+                families[family] = families.get(family, 0) + 1
+        self.assertEqual(sorted(helps), sorted(types))
+        self.assertEqual(sorted(families), sorted(types), 'a family has no samples')
+        for name, count in families.items():
+            if types[name] == 'counter':
+                self.assertTrue(name.endswith('_total'), f'counter {name} should end in _total')
+
     def test_upstream_phase_histograms_have_bounded_cumulative_buckets(self):
         name = 'dnsp_upstream_phase_duration_seconds'
         bounds = ('0.001', '0.0025', '0.005', '0.01', '0.025', '0.05', '0.1', '0.25',
