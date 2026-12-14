@@ -477,7 +477,9 @@ Loopback is not added implicitly, so list `127.0.0.0/8` and `::1` if local tools
 or a container health check query the proxy. IPv4 and IPv6 networks are matched
 independently, bits after the prefix in an argument are ignored, and an
 IPv4-mapped IPv6 peer is judged as IPv4. The list applies to the DNS listeners,
-not to the loopback-only metrics port. `dnsp_client_denied_total{transport}`
+not to the loopback-only metrics port. The startup warning for a listener beyond
+loopback (`event=dns_exposure`) now includes `allow_clients=N`, the number of listed
+networks. `dnsp_client_denied_total{transport}`
 counts refusals and `dnsp_client_acl_networks` shows how many networks are active.
 
 Independently of the list, one IPv4 address or IPv6 /64 may hold at most 96 of the

@@ -1815,8 +1815,8 @@ static dnsp_socket_t listener(const char *role,int type,const char *bindip,int p
         if(options && nonblock(fd)==0 && bind(fd,address->ai_addr,(dnsp_socklen_t)address->ai_addrlen)==0 &&
            (type!=SOCK_STREAM || listen(fd,128)==0)) {
             if(!local && !strcmp(role,"dns_udp"))
-                fprintf(stderr,"level=warning event=dns_exposure address=%s port=%d action=restrict_clients_in_firewall\n",
-                        bindip,port);
+                fprintf(stderr,"level=warning event=dns_exposure address=%s port=%d action=restrict_clients_in_firewall"
+                        " allow_clients=%zu\n",bindip,port,allow_net_count);
             freeaddrinfo(address);return fd;
         }
     }

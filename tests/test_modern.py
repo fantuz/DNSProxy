@@ -1531,6 +1531,11 @@ class Tests(unittest.TestCase):
                 self.assertEqual(b'event=dns_exposure' in logs[0], warn)
                 if warn:
                     self.assertIn(b'action=restrict_clients_in_firewall', logs[0])
+                    self.assertIn(b'allow_clients=0', logs[0])  # no --allow-client list is active
+        logs.clear()
+        self.isolated_udp(upstream, '-l', '0.0.0.0', '--allow-client', '127.0.0.0/8', env=os.environ,
+                          log_capture=logs)
+        self.assertIn(b'allow_clients=1', logs[0])
 
     def isolated_udp(self, upstream, *args, env, packet=QUERY, log_capture=None):
         port, _ = unused_ports()
