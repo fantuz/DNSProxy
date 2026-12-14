@@ -43,6 +43,9 @@ footer{border-top:1px solid var(--line);padding:25px 0 45px;color:var(--sub);fon
 
 .project-links{display:flex;align-items:center;gap:20px;white-space:nowrap}
 .project-links a{display:inline-flex;align-items:center;min-height:40px}
+.project-links .star{gap:4px}
+.project-links .star:hover svg,.project-links .star:focus-visible svg{fill:#ffc544;stroke:#513900}
+@media(max-width:740px){.project-links .star span span{display:none}}
 @media(max-width:650px){header .brand span{display:none}.project-links{gap:14px;font-size:14px}}
 @media(max-width:440px){
  body>header{flex-wrap:wrap;height:auto;gap:0;padding-top:6px}
@@ -52,7 +55,7 @@ footer{border-top:1px solid var(--line);padding:25px 0 45px;color:var(--sub);fon
 </style>
 </head>
 <body>
-<header><a class="brand" href="../"><b>← fantuz</b> <span>/ &nbsp; Browser Studio</span></a><nav class="project-links" aria-label="Project links"><a href="https://github.com/fantuz/DNSProxy">GitHub ↗</a><a href="https://github.com/fantuz/DNSProxy/releases/latest">Stable releases ↗</a><a href="https://github.com/fantuz" rel="me" aria-label="Follow me on GitHub">Follow me ↗</a></nav></header>
+<header><a class="brand" href="../"><b>← fantuz</b> <span>/ &nbsp; Browser Studio</span></a><nav class="project-links" aria-label="Project links"><a class="star" href="https://github.com/fantuz/DNSProxy" aria-label="Star on GitHub" title="Open this project on GitHub to star it"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 3l2.8 5.8 6.4.9-4.6 4.5 1.1 6.4L12 17.5l-5.7 3.1 1.1-6.4-4.6-4.5 6.4-.9Z"/></svg><span>Star<span> on GitHub</span></span></a><a href="https://github.com/fantuz/DNSProxy/releases/latest">Stable releases ↗</a><a href="https://github.com/fantuz" rel="me" aria-label="Follow me on GitHub">Follow me ↗</a></nav></header>
 <main>
 <section class="hero">
 <div><div class="tag">Network guide</div>
