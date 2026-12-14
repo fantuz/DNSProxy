@@ -283,6 +283,8 @@ Run `./dnsp-modern --help` for the options available in your build.
 | `--ca-file PEM` | CA certificate bundle for upstream TLS verification | libcurl's default CA bundle |
 | `--upstream-http MODE` | `auto` for HTTP/2 with HTTP/1.1 fallback, or `prefer-h3` for HTTP/3 with TCP fallback | `auto` |
 | `--max-host-connections N` | Maximum upstream connections per host, 1–16 | `8` |
+| `--allow-client CIDR` | Serve only clients in this network; repeat up to 64 times. `ADDRESS` alone means one host. Loopback is not implicitly included | all clients |
+| `--max-inflight-per-source N` | Request slots one IPv4 address or IPv6 /64 may hold at once, 1–128 | `96` |
 | `--tcp-max-per-source N` | Maximum concurrent DNS/TCP connections per IPv4 address or IPv6 /64, 1–128 | `32` |
 | `--tcp-idle-ms MS` | How long a TCP session can wait idle for its next query, 100–600000 ms | `15000` |
 | `--tcp-io-ms MS` | Separate deadlines to read a TCP request frame and write a response frame, 100–600000 ms | `15000` |
@@ -462,6 +464,33 @@ implied by the HTTP `Date` and the HTTP `Age` plus upstream transfer time.
 This applies from the first reply, even with the answer cache disabled.
 TTL adjustments use whole elapsed seconds and preserve EDNS OPT fields.
 
+### Client access and fairness
+
+By default the proxy answers every client that can reach a listener. To limit
+that, repeat `--allow-client` once per network, for example
+`--allow-client 192.168.1.0/24 --allow-client 2001:db8:10::/48 --allow-client 127.0.0.1`.
+Once any network is listed, everything else is refused: UDP datagrams are dropped
+without a reply, so an exposed instance does not confirm itself to scanners or
+answer spoofed sources, and TCP connections are closed right after `accept`.
+Loopback is not added implicitly, so list `127.0.0.0/8` and `::1` if local tools
+or a container health check query the proxy. IPv4 and IPv6 networks are matched
+independently, bits after the prefix in an argument are ignored, and an
+IPv4-mapped IPv6 peer is judged as IPv4. The list applies to the DNS listeners,
+not to the loopback-only metrics port. `dnsp_client_denied_total{transport}`
+counts refusals and `dnsp_client_acl_networks` shows how many networks are active.
+
+Independently of the list, one IPv4 address or IPv6 /64 may hold at most 96 of the
+128 shared request slots (`--max-inflight-per-source`; parallel backup attempts
+count), so a noisy or looping client cannot starve the others. Cache hits,
+blocked names and coalesced UDP queries use no slot. Past its share, a query is
+answered `SERVFAIL` at once and counted in
+`dnsp_queries_source_limited_total{transport}`; a completely full pool is still
+reported as `dnsp_overload_total`. Raise the limit for many clients behind one NAT
+address, or set it to 128 to disable the per-source share.
+
+There is no per-client response-rate limiting. Keep the proxy on loopback or a
+trusted network and use `--allow-client` or your firewall for anything wider.
+
 ## Optional domain filtering
 
 Optional domain/hosts blocklists and allowlists are available with `--blocklist`
@@ -572,6 +601,9 @@ Useful Prometheus-compatible series:
 | `dnsp_queries_satisfied_total` | Complete `NOERROR` and `NXDOMAIN` replies written to client sockets |
 | `dnsp_queries_inflight` | Active upstream requests |
 | `dnsp_tcp_connections_rejected_total{reason="source_limit"}` / `{reason="capacity"}` | DNS/TCP connections closed at admission due to the per-source limit or a full table |
+| `dnsp_client_denied_total{transport="udp"}` / `{transport="tcp"}` | Datagrams dropped or connections closed because the client is outside `--allow-client` |
+| `dnsp_queries_source_limited_total{transport="udp"}` / `{transport="tcp"}` | Queries answered `SERVFAIL` because their source already held `--max-inflight-per-source` request slots |
+| `dnsp_client_acl_networks`, `dnsp_queries_per_source_capacity` | Configured `--allow-client` networks (0 serves everyone) and the per-source slot limit |
 | `dnsp_udp_queries_coalesced_total` | UDP datagrams that joined an active transfer, including retransmits |
 | `dnsp_upstream_requests_total` | Submitted upstream DoH requests |
 | `dnsp_upstream_success_total`, `dnsp_upstream_failures_total`, `dnsp_upstream_timeouts_total` | Completion and errors |

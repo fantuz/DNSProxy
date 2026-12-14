@@ -129,6 +129,104 @@ static bool tcp_write_resumes_under_backpressure(void) {
     return ok;
 }
 
+static bool peer_address(struct sockaddr_storage *peer,const char *text) {
+    memset(peer,0,sizeof(*peer));
+    struct sockaddr_in *v4=(struct sockaddr_in*)peer;
+    struct sockaddr_in6 *v6=(struct sockaddr_in6*)peer;
+    if(inet_pton(AF_INET,text,&v4->sin_addr)==1) {v4->sin_family=AF_INET;return true;}
+    if(inet_pton(AF_INET6,text,&v6->sin6_addr)==1) {v6->sin6_family=AF_INET6;return true;}
+    return false;
+}
+/* Replace the allow-list with SPECS and report whether each of ALLOWED/DENIED is classified correctly. */
+static bool acl_decides(const char *const *specs,size_t spec_count,
+                        const char *const *allowed,size_t allowed_count,
+                        const char *const *denied,size_t denied_count) {
+    allow_net_count=0;
+    for(size_t i=0;i<spec_count;i++)
+        if(!parse_client_net(specs[i],&allow_nets[allow_net_count++])) return false;
+    struct sockaddr_storage peer;
+    for(size_t i=0;i<allowed_count;i++)
+        if(!peer_address(&peer,allowed[i]) || !client_allowed(&peer)) {
+            fprintf(stderr,"expected %s to be allowed\n",allowed[i]);return false;
+        }
+    for(size_t i=0;i<denied_count;i++)
+        if(!peer_address(&peer,denied[i]) || client_allowed(&peer)) {
+            fprintf(stderr,"expected %s to be denied\n",denied[i]);return false;
+        }
+    return true;
+}
+#define ACL_CASE(specs,allowed,denied) \
+    acl_decides(specs,sizeof(specs)/sizeof(*specs),allowed,sizeof(allowed)/sizeof(*allowed), \
+                denied,sizeof(denied)/sizeof(*denied))
+/* IPv6 is exercised here without needing an IPv6 loopback on the build host. */
+static bool client_networks_match_both_address_families(void) {
+    ClientNet net;
+    static const char *const invalid[]={"","/8","1.2.3.4/","1.2.3.4/33","1.2.3.4/1x","1.2.3.4/0008","1.2.3",
+                                        "::/129","::1::2","fe80::1%lo","localhost","10.0.0.256"};
+    for(size_t i=0;i<sizeof(invalid)/sizeof(*invalid);i++)
+        if(parse_client_net(invalid[i],&net)) {fprintf(stderr,"accepted %s\n",invalid[i]);return false;}
+    if(!parse_client_net("10.1.2.3/25",&net) || net.family!=AF_INET || net.prefix!=25 ||
+       memcmp(net.addr,"\x0a\x01\x02\x00",4)) return false; /* host bits are cleared */
+    if(!parse_client_net("fe80::1:2/10",&net) || net.family!=AF_INET6 || net.prefix!=10 ||
+       net.addr[0]!=0xfe || net.addr[1]!=0x80 || net.addr[2] || net.addr[15]) return false;
+    if(!parse_client_net("192.0.2.9",&net) || net.prefix!=32 ||
+       !parse_client_net("2001:db8::",&net) || net.prefix!=128) return false;
+
+    bool ok;
+    {   /* Both families in one list; an IPv4-mapped IPv6 peer is judged as IPv4. */
+        static const char *const specs[]={"2001:db8::/32","192.0.2.0/24"};
+        static const char *const allowed[]={"2001:db8::1","2001:db8:ffff::1","192.0.2.77","::ffff:192.0.2.77"};
+        static const char *const denied[]={"2001:db9::1","192.0.3.1","::ffff:192.0.3.1","::1","10.0.0.1"};
+        ok=ACL_CASE(specs,allowed,denied);
+    }
+    {   /* ::/0 admits every native IPv6 address and no IPv4 one, mapped or not. */
+        static const char *const specs[]={"::/0"};
+        static const char *const allowed[]={"::1","fe80::1","2001:db8::5"};
+        static const char *const denied[]={"10.0.0.1","::ffff:10.0.0.1"};
+        ok=ok && ACL_CASE(specs,allowed,denied);
+    }
+    {   /* A prefix that ends inside a byte. */
+        static const char *const specs[]={"fe80::/10","10.1.2.3/25"};
+        static const char *const allowed[]={"fe80::1","febf:ffff::1","10.1.2.0","10.1.2.127"};
+        static const char *const denied[]={"fec0::1","fe7f::1","10.1.2.128","10.1.3.1","10.1.1.255"};
+        ok=ok && ACL_CASE(specs,allowed,denied);
+    }
+    {   /* A /64 on a byte boundary, and a single host. */
+        static const char *const specs[]={"2001:db8:0:1::/64","192.0.2.9"};
+        static const char *const allowed[]={"2001:db8:0:1::7","2001:db8:0:1:ffff:ffff:ffff:ffff","192.0.2.9"};
+        static const char *const denied[]={"2001:db8:0:2::7","2001:db8::1","192.0.2.8","192.0.2.10"};
+        ok=ok && ACL_CASE(specs,allowed,denied);
+    }
+    struct sockaddr_storage peer;
+    if(!peer_address(&peer,"203.0.113.5")) return false;
+    allow_net_count=0;
+    ok=ok && client_allowed(&peer); /* no list: everybody */
+    struct sockaddr_storage unix_peer={0};
+    unix_peer.ss_family=AF_UNIX;
+    ok=ok && client_allowed(&unix_peer);
+    allow_net_count=1; /* a list is active: families it cannot describe are refused */
+    ok=ok && !client_allowed(&unix_peer);
+    allow_net_count=0;
+    return ok;
+}
+static bool source_inflight_groups_by_address(void) {
+    Query a={0},b={0},c={0},d={0},e={0};
+    struct sockaddr_storage probe;
+    if(!peer_address(&a.source,"192.0.2.1") || !peer_address(&b.source,"192.0.2.1") ||
+       !peer_address(&c.source,"2001:db8:0:1::5") || !peer_address(&d.source,"2001:db8:0:1::9") ||
+       !peer_address(&e.source,"2001:db8:0:2::5")) return false;
+    a.next=&b;b.next=&c;c.next=&d;d.next=&e;
+    Query *saved=active;
+    active=&a;
+    bool ok=peer_address(&probe,"192.0.2.1") && source_inflight(&probe)==2;
+    ok=ok && peer_address(&probe,"192.0.2.2") && source_inflight(&probe)==0;
+    ok=ok && peer_address(&probe,"2001:db8:0:1::ffff") && source_inflight(&probe)==2; /* same /64 */
+    ok=ok && peer_address(&probe,"2001:db8:0:2::1") && source_inflight(&probe)==1;
+    ok=ok && peer_address(&probe,"::ffff:192.0.2.1") && source_inflight(&probe)==0; /* families stay apart */
+    active=saved;
+    return ok;
+}
+
 int main(void) {
     Query q={0};
     char body[]="dns";
@@ -177,5 +275,7 @@ int main(void) {
     if(!valid) return 11;
     if(!udp_dispatch_is_bounded()) return 12;
     if(!tcp_write_resumes_under_backpressure()) return 13;
-    return stale_retry_preserves_budget_and_replay_policy()?0:14;
+    if(!stale_retry_preserves_budget_and_replay_policy()) return 14;
+    if(!client_networks_match_both_address_families()) return 15;
+    return source_inflight_groups_by_address()?0:16;
 }

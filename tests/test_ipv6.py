@@ -57,7 +57,7 @@ class IPv6Tests(unittest.TestCase):
         require_ipv6_loopback()
 
     @contextmanager
-    def proxy(self, *args, addresses=('127.0.0.1', '::1'), handler=CountingDoH):
+    def proxy(self, *args, addresses=('127.0.0.1', '::1'), handler=CountingDoH, ready='::1'):
         port, metrics = listener_ports()
         with HTTP(('127.0.0.1', 0), handler) as server, tempfile.TemporaryFile() as log:
             server.requests = 0
@@ -75,7 +75,7 @@ class IPv6Tests(unittest.TestCase):
                 deadline = time.monotonic() + 12
                 while time.monotonic() < deadline and process.poll() is None:
                     try:
-                        self.udp('::1', port, timeout=.2)
+                        self.udp(ready, port, timeout=.2)
                         break
                     except OSError:
                         time.sleep(.03)
@@ -188,6 +188,72 @@ class IPv6Tests(unittest.TestCase):
                     pass
             self.assertEqual(fixtures.Tests.metric(fixtures.Tests.metrics(self, metrics),
                              'dnsp_tcp_connections_rejected_total{reason="source_limit"}'), 1)
+
+    def test_client_networks_are_matched_per_address_family(self):
+        # IPv4 stays allowed so the fixture can probe readiness; the IPv6 rules decide ::1.
+        cases = (
+            (('::1/128',), True),
+            (('::/64',), True),
+            (('::/0',), True),
+            (('0:0:0:1::/64',), False),
+            (('::2/128', '2001:db8::/32'), False),
+            ((), False),
+        )
+        for allow, served in cases:
+            arguments = ['--allow-client', '127.0.0.1/32']
+            for network in allow:
+                arguments += ['--allow-client', network]
+            with self.subTest(allow=allow), self.proxy(*arguments, handler=DoH, ready='127.0.0.1') as (port, metrics, server):
+                packet = query()
+                if served:
+                    self.assertEqual(self.udp('::1', port, packet)[0][:2], packet[:2])
+                    with socket.create_connection(('::1', port), timeout=3) as sock:
+                        sock.sendall(struct.pack('!H', len(packet)) + packet)
+                        self.assertEqual(fixtures.Tests.tcp_frame(sock)[:2], packet[:2])
+                    continue
+                with self.assertRaises(socket.timeout):
+                    self.udp('::1', port, packet, timeout=.6)
+                with socket.create_connection(('::1', port), timeout=3) as sock:
+                    try:
+                        sock.sendall(struct.pack('!H', len(packet)) + packet)
+                        self.assertEqual(sock.recv(1), b'')
+                    except ConnectionError:
+                        pass
+                deadline = time.monotonic() + 3
+                while time.monotonic() < deadline:
+                    text = fixtures.Tests.metrics(self, metrics)
+                    if all(fixtures.Tests.metric(text, f'dnsp_client_denied_total{{transport="{kind}"}}') == 1
+                           for kind in ('udp', 'tcp')):
+                        break
+                    time.sleep(.02)
+                else:
+                    self.fail('IPv6 denials were not counted')
+
+    def test_source_inflight_limits_distinguish_address_families(self):
+        held, spare = query(1, edns=1232, ident=1), query(28, edns=1232, ident=2)  # EDNS: never coalesced
+        with self.proxy('--max-inflight-per-source', '1', handler=CountingDoH) as (port, metrics, server):
+            server.gate.clear()
+            with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as first:
+                first.settimeout(5)
+                first.connect(('::1', port))
+                first.send(held)
+                self.assertTrue(server.started.wait(3))
+                refused, _ = self.udp('::1', port, spare)
+                self.assertEqual((refused[:2], refused[3] & 15), (spare[:2], 2))
+                # The IPv4 source has its own share of the pool.
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as other:
+                    other.settimeout(5)
+                    other.connect(('127.0.0.1', port))
+                    other.send(spare)
+                    deadline = time.monotonic() + 3
+                    while server.requests < 2 and time.monotonic() < deadline:
+                        time.sleep(.02)
+                    self.assertEqual(server.requests, 2)
+                    server.gate.set()
+                    self.assertEqual(other.recv(4096)[3] & 15, 0)
+                self.assertEqual(first.recv(4096)[3] & 15, 0)
+            self.assertEqual(fixtures.Tests.metric(fixtures.Tests.metrics(self, metrics),
+                             'dnsp_queries_source_limited_total{transport="udp"}'), 1)
 
     def test_explicit_failed_listener_releases_all_ports(self):
         for address in ('not-an-ip', '2001:db8::dead', 'fe80::1%invalid-interface'):

@@ -292,6 +292,7 @@ struct Query {
     bool hedge_secondary,hedge_launched;
     DnsInfo info;
     struct sockaddr_storage peer;dnsp_socklen_t peer_len;
+    struct sockaddr_storage source; /* client address for per-source accounting, also for TCP */
     UdpLocal udp_local;
     Client *client;uint64_t generation;dnsp_socket_t udp_fd;uint16_t client_id;
     bool shareable_udp,added_padding,retried_stale,zero_upstream_id;
@@ -325,6 +326,7 @@ typedef struct {
     Histogram client_latency[2],upstream_latency;
     uint64_t hedges_started,hedges_suppressed,hedges_cancelled,hedge_primary_wins,hedge_backup_wins;
     uint64_t edns_ecs_stripped,edns_cookies_stripped;
+    uint64_t client_denied[2],source_limited[2]; /* index 0: UDP, 1: TCP */
 } Metrics;
 static Metrics metrics;
 static uint64_t resolver_started_ms;
@@ -345,6 +347,74 @@ static uint64_t curl_socket_generation;
 static int64_t curl_deadline=-1;
 static uint64_t tcp_idle_ms=TCP_IDLE_MS,tcp_io_ms=TCP_IO_MS;
 static size_t tcp_max_per_source=TCP_MAX_PER_SOURCE;
+/* Client allow-list: empty means every source is served. */
+enum { MAX_ALLOW_CLIENTS=64 };
+typedef struct {int family;unsigned char addr[16];unsigned prefix;} ClientNet;
+static ClientNet allow_nets[MAX_ALLOW_CLIENTS];
+static size_t allow_net_count;
+/* One source may hold at most three quarters of the shared request slots. */
+static size_t source_inflight_limit=MAX_ACTIVE*3/4;
+static void mask_prefix(unsigned char *addr,size_t len,unsigned prefix) {
+    for(size_t i=0;i<len;i++) {
+        unsigned keep=prefix>=8?8:prefix;
+        prefix-=keep;
+        addr[i]&=keep?(unsigned char)(0xffu<<(8-keep)):0;
+    }
+}
+/* Accepts "ADDRESS" or "ADDRESS/PREFIX" for IPv4 and IPv6; host bits are cleared. */
+static bool parse_client_net(const char *text,ClientNet *net) {
+    char host[INET6_ADDRSTRLEN+1];
+    const char *slash=strchr(text,'/');
+    size_t len=slash?(size_t)(slash-text):strlen(text);
+    if(!len || len>=sizeof(host)) return false;
+    memcpy(host,text,len);host[len]=0;
+    memset(net,0,sizeof(*net));
+    unsigned limit;
+    if(strchr(host,':')) {
+        struct in6_addr addr;
+        if(strchr(host,'%') || inet_pton(AF_INET6,host,&addr)!=1) return false;
+        net->family=AF_INET6;memcpy(net->addr,&addr,16);limit=128;
+    } else {
+        struct in_addr addr;
+        if(inet_pton(AF_INET,host,&addr)!=1) return false;
+        net->family=AF_INET;memcpy(net->addr,&addr,4);limit=32;
+    }
+    net->prefix=limit;
+    if(slash) {
+        const char *digits=slash+1;
+        size_t count=strlen(digits);
+        if(!count || count>3) return false;
+        unsigned value=0;
+        for(size_t i=0;i<count;i++) {
+            if(digits[i]<'0' || digits[i]>'9') return false;
+            value=value*10+(unsigned)(digits[i]-'0');
+        }
+        if(value>limit) return false;
+        net->prefix=value;
+    }
+    mask_prefix(net->addr,net->family==AF_INET?4:16,net->prefix);
+    return true;
+}
+static bool client_allowed(const struct sockaddr_storage *peer) {
+    if(!allow_net_count) return true;
+    int family=peer->ss_family;
+    const unsigned char *addr;
+    if(family==AF_INET) addr=(const unsigned char*)&((const struct sockaddr_in*)peer)->sin_addr;
+    else if(family==AF_INET6) {
+        const struct in6_addr *a6=&((const struct sockaddr_in6*)peer)->sin6_addr;
+        if(IN6_IS_ADDR_V4MAPPED(a6)) {family=AF_INET;addr=a6->s6_addr+12;}
+        else addr=a6->s6_addr;
+    } else return false;
+    size_t len=family==AF_INET?4:16;
+    for(size_t i=0;i<allow_net_count;i++) {
+        if(allow_nets[i].family!=family) continue;
+        unsigned char probe[16];
+        memcpy(probe,addr,len);
+        mask_prefix(probe,len,allow_nets[i].prefix);
+        if(!memcmp(probe,allow_nets[i].addr,len)) return true;
+    }
+    return false;
+}
 static long doh_connect_ms=DOH_CONNECT_MS,doh_timeout_ms=DOH_TIMEOUT_MS;
 static long upstream_hedge_ms;
 static long failover_primary_share=50;
@@ -475,13 +545,14 @@ static MetricClient metric_clients[MAX_METRICS_CLIENTS];
 
 typedef enum {
     LOG_CAPACITY,LOG_SETUP,LOG_TIMEOUT,LOG_TRANSPORT,LOG_STATUS,LOG_CONTENT,LOG_DNS,
-    LOG_TCP_BUFFER,LOG_COUNT
+    LOG_TCP_BUFFER,LOG_SOURCE,LOG_COUNT
 } Failure;
 static void log_failure(Failure event,bool tcp,CURLcode code,long status,
                         const Upstream *endpoint,long proxy_status) {
     static const char *const names[LOG_COUNT]={
         "capacity","upstream_setup","upstream_timeout","upstream_transport",
-        "upstream_http_status","upstream_content_type","upstream_dns_response","tcp_buffer_allocation"
+        "upstream_http_status","upstream_content_type","upstream_dns_response","tcp_buffer_allocation",
+        "source_inflight_limit"
     };
     static const char *const roles[]={"none","primary","backup"};
     static struct {uint64_t next,suppressed;} rate[LOG_COUNT][3];
@@ -1495,6 +1566,13 @@ static void complete(Query *q,CURLcode code,bool deadline_expired) {
     if(retries) retry_udp_waiters(q,retries);
     free_query(q);
 }
+/* Request slots held by one source, parallel backup attempts included. */
+static size_t source_inflight(const struct sockaddr_storage *source) {
+    size_t count=0;
+    for(const Query *q=active;q;q=q->next)
+        if(dnsp_same_tcp_source(&q->source,source)) count++;
+    return count;
+}
 static bool submit_until(unsigned char *data,size_t len,Client *client,dnsp_socket_t udp_fd,
                          const struct sockaddr_storage *peer,dnsp_socklen_t peer_len,UdpLocal local,
                          uint64_t deadline_ms,Upstream *endpoint,uint64_t request_started_ms) {
@@ -1510,6 +1588,7 @@ static bool submit_until(unsigned char *data,size_t len,Client *client,dnsp_sock
                    .udp_fd=udp_fd,.peer_len=peer_len,.udp_local=local,.upstream=endpoint,
                    .started_ms=request_started_ms?request_started_ms:client?client->query_started_ms:clock_ms()};
     if(peer) pending.peer=*peer;
+    pending.source=client?client->source:pending.peer;
     if(result!=DNS_OK) {
         if(result==DNS_FORMERR) metrics.invalid_queries++;
         send_error(&pending,data,result==DNS_NOTIMP?4:1);
@@ -1545,9 +1624,18 @@ static bool submit_until(unsigned char *data,size_t len,Client *client,dnsp_sock
         record_client_query(NULL);
         return true;
     }
+    /* A full pool is overload whoever asks; the per-source share only limits a source
+     * while other sources could still be served. */
     if(active_count>=MAX_ACTIVE) {
         log_failure(LOG_CAPACITY,client!=NULL,CURLE_OK,0,NULL,0);
         goto reject;
+    }
+    /* Retries of an admitted query (deadline_ms set) keep their slot. */
+    if(!deadline_ms && source_inflight(&pending.source)>=source_inflight_limit) {
+        metrics.source_limited[client!=NULL]++;
+        log_failure(LOG_SOURCE,client!=NULL,CURLE_OK,0,NULL,0);
+        send_error(&pending,data,2);
+        return true; /* A local reply is queued for a valid TCP query. */
     }
 
     if(endpoint==&primary && backup.url && failover_eligible(data,&info) && timeout_ms>1) {
@@ -1765,6 +1853,7 @@ static void udp_io(dnsp_socket_t fd) {
         dnsp_ssize_t n=dnsp_recv_udp(fd,buf,sizeof(buf),&peer,&peer_len,&local,&truncated);
         if(n<0) break;
         received+=(size_t)n;
+        if(!client_allowed(&peer)) {metrics.client_denied[0]++;continue;} /* silent: no reply to scanners or spoofed sources */
         if(truncated) {metrics.invalid_queries++;continue;}
         (void)submit(buf,(size_t)n,NULL,fd,&peer,peer_len,local);
     }
@@ -1838,7 +1927,9 @@ static void report_status(uint64_t uptime_ms,const char *bindip,int port,int met
             " inflight=%zu max_inflight=%d tcp_clients=%zu max_tcp_clients=%d max_tcp_per_source=%zu"
             " tcp_rejected_source=%" PRIu64 " tcp_rejected_capacity=%" PRIu64
             " blocked_queries=%" PRIu64 " blocked_aliases=%" PRIu64 " blocklist_generation=%" PRIu64
-            " blocklist_entries=%zu allowlist_entries=%zu blocklist_bytes=%zu reload_failures=%" PRIu64 "\n",
+            " blocklist_entries=%zu allowlist_entries=%zu blocklist_bytes=%zu reload_failures=%" PRIu64
+            " client_acl_networks=%zu client_denied=%" PRIu64 " source_limited=%" PRIu64
+            " max_inflight_per_source=%zu\n",
             uptime_ms,bindip,port,metrics_port,primary.loopback_http?"http":"https",http_preference,
             primary.bootstrap?"enabled":"disabled",backup.url?"enabled":"disabled",
             max_host_connections,doh_connect_ms,doh_timeout_ms,failover_primary_share,
@@ -1853,7 +1944,9 @@ static void report_status(uint64_t uptime_ms,const char *bindip,int port,int met
             metrics.tcp_rejected_source,metrics.tcp_rejected_capacity,
             policy_blocked_queries,policy_blocked_aliases,domain_policy?domain_policy->generation:0,
             domain_policy?domain_policy->deny.count:0,domain_policy?domain_policy->allow.count:0,
-            domain_policy?domain_policy->bytes:0,policy_reload_failed);
+            domain_policy?domain_policy->bytes:0,policy_reload_failed,
+            allow_net_count,metrics.client_denied[0]+metrics.client_denied[1],
+            metrics.source_limited[0]+metrics.source_limited[1],source_inflight_limit);
 }
 static bool append_histogram(char *body,size_t cap,size_t *used,const char *name,
                              const char *label,const char *value,const Histogram *hist) {
@@ -2095,6 +2188,25 @@ static void metric_response(MetricClient *c) {
     if(extra<0 || (size_t)extra>=sizeof(body)-used) {close_metric(c);return;}
     used+=(size_t)extra;
     extra=snprintf(body+used,sizeof(body)-used,
+        "# HELP dnsp_client_denied_total Client connections or datagrams refused by --allow-client.\n"
+        "# TYPE dnsp_client_denied_total counter\n"
+        "dnsp_client_denied_total{transport=\"udp\"} %" PRIu64 "\n"
+        "dnsp_client_denied_total{transport=\"tcp\"} %" PRIu64 "\n"
+        "# HELP dnsp_queries_source_limited_total Queries answered SERVFAIL because their source held its share of request slots.\n"
+        "# TYPE dnsp_queries_source_limited_total counter\n"
+        "dnsp_queries_source_limited_total{transport=\"udp\"} %" PRIu64 "\n"
+        "dnsp_queries_source_limited_total{transport=\"tcp\"} %" PRIu64 "\n"
+        "# HELP dnsp_client_acl_networks Configured --allow-client networks; 0 serves every source.\n"
+        "# TYPE dnsp_client_acl_networks gauge\n"
+        "dnsp_client_acl_networks %zu\n"
+        "# HELP dnsp_queries_per_source_capacity Request slots one IPv4 address or IPv6 /64 may hold.\n"
+        "# TYPE dnsp_queries_per_source_capacity gauge\n"
+        "dnsp_queries_per_source_capacity %zu\n",
+        metrics.client_denied[0],metrics.client_denied[1],metrics.source_limited[0],
+        metrics.source_limited[1],allow_net_count,source_inflight_limit);
+    if(extra<0 || (size_t)extra>=sizeof(body)-used) {close_metric(c);return;}
+    used+=(size_t)extra;
+    extra=snprintf(body+used,sizeof(body)-used,
         "# HELP dnsp_client_responses_total DNS replies fully written to clients, by wire response code.\n"
         "# TYPE dnsp_client_responses_total counter\n");
     if(extra<0 || (size_t)extra>=sizeof(body)-used) {close_metric(c);return;}
@@ -2199,6 +2311,7 @@ static void accept_tcp(dnsp_socket_t server,bool is_metrics) {
         dnsp_socket_t fd=accept(server,(struct sockaddr*)&peer,&peer_len);
         if(fd==DNSP_BAD_SOCKET) break;
         if(nonblock(fd)<0) {dnsp_close(fd);continue;}
+        if(!is_metrics && !client_allowed(&peer)) {metrics.client_denied[1]++;dnsp_close(fd);continue;}
         if(is_metrics) {
             size_t j=0;while(j<MAX_METRICS_CLIENTS && metric_clients[j].fd!=DNSP_BAD_SOCKET) j++;
             if(j==MAX_METRICS_CLIENTS) dnsp_close(fd);
@@ -2348,6 +2461,8 @@ static void usage(FILE *stream,const char *program) {
             "  --ca-file PEM                CA bundle for upstream TLS verification\n"
             "  --upstream-http MODE          auto (default) or prefer-h3 (HTTPS with fallback)\n"
             "  --max-host-connections N     Upstream connections, 1..16 (default 8)\n"
+            "  --allow-client CIDR          Serve only these client networks (repeatable, default all)\n"
+            "  --max-inflight-per-source N  Request slots per IPv4 address or IPv6 /64, 1..%d (default %d)\n"
             "  --tcp-max-per-source N       TCP connections per IPv4 address or IPv6 /64, 1..%d (default %d)\n"
             "  --tcp-idle-ms MS             Idle TCP session, %d..%d (default %d)\n"
             "  --tcp-io-ms MS               TCP frame read/write deadline, %d..%d (default %d)\n"
@@ -2362,7 +2477,7 @@ static void usage(FILE *stream,const char *program) {
             "  --udp-reply-max BYTES        UDP reply cap, 512..%d (default %d)\n"
             "  -V, --version                Show DNSProxy version and libcurl capabilities\n"
             "  -h, --help                   Show this help\n",
-            program,MAX_CLIENTS,TCP_MAX_PER_SOURCE,MIN_TIMEOUT_MS,MAX_TCP_TIMEOUT_MS,TCP_IDLE_MS,
+            program,MAX_ACTIVE,MAX_ACTIVE*3/4,MAX_CLIENTS,TCP_MAX_PER_SOURCE,MIN_TIMEOUT_MS,MAX_TCP_TIMEOUT_MS,TCP_IDLE_MS,
             MIN_TIMEOUT_MS,MAX_TCP_TIMEOUT_MS,TCP_IO_MS,
             MIN_TIMEOUT_MS,MAX_DOH_TIMEOUT_MS,DOH_CONNECT_MS,
             MIN_TIMEOUT_MS,MAX_DOH_TIMEOUT_MS,DOH_TIMEOUT_MS,CACHE_MAX_ENTRIES,UDP_REPLY_MAX,UDP_REPLY_DEFAULT);
@@ -2448,6 +2563,23 @@ static int dnsp_run(int argc,char **argv) {
         }
         else if(!strcmp(argv[i],"--max-host-connections") && i+1<argc)
             max_host_connections=(int)parse_range(argv[++i],1,16);
+        else if(!strcmp(argv[i],"--allow-client") && i+1<argc) {
+            const char *text=argv[++i];
+            if(allow_net_count==MAX_ALLOW_CLIENTS) {
+                fprintf(stderr,"too many --allow-client networks (maximum %d)\n",MAX_ALLOW_CLIENTS);
+                return 2;
+            }
+            if(!parse_client_net(text,&allow_nets[allow_net_count])) {
+                fprintf(stderr,"invalid --allow-client (use ADDRESS or ADDRESS/PREFIX)\n");
+                return 2;
+            }
+            allow_net_count++;
+        }
+        else if(!strcmp(argv[i],"--max-inflight-per-source") && i+1<argc) {
+            long value=parse_range(argv[++i],1,MAX_ACTIVE);
+            if(value<0) {fprintf(stderr,"invalid --max-inflight-per-source (1..%d)\n",MAX_ACTIVE);return 2;}
+            source_inflight_limit=(size_t)value;
+        }
         else if(!strcmp(argv[i],"--tcp-max-per-source") && i+1<argc) {
             long value=parse_range(argv[++i],1,MAX_CLIENTS);
             if(value<0) {fprintf(stderr,"invalid --tcp-max-per-source (1..%d)\n",MAX_CLIENTS);return 2;}

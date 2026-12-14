@@ -1030,6 +1030,8 @@ class Tests(unittest.TestCase):
             proc = spawn_proxy([
                 str(BINARY), '-p', str(port), '-m', str(metrics_port),
                 '--doh-connect-ms', '5000', '--doh-timeout-ms', '12000',
+                # One source normally holds at most 96 slots; this test exercises the global limit.
+                '--max-inflight-per-source', '128',
                 '-s', f'http://127.0.0.1:{upstream.server_port}/dns-query',
             ], stdout=subprocess.DEVNULL, stderr=logfile)
             probe.settimeout(4)
@@ -2537,8 +2539,10 @@ class LoopbackProxyCase(unittest.TestCase):
             return sock.recv(4096)
 
     @staticmethod
-    def tcp(port, packet=QUERY, timeout=4):
-        with socket.create_connection(('127.0.0.1', port), timeout=timeout) as sock:
+    def tcp(port, packet=QUERY, timeout=4, source=None):
+        # With source set, connect from and to that local address (proxy bound to 0.0.0.0).
+        with socket.create_connection((source or '127.0.0.1', port), timeout=timeout,
+                                      source_address=(source, 0) if source else None) as sock:
             sock.settimeout(timeout)
             sock.sendall(struct.pack('!H', len(packet)) + packet)
             size = b''
@@ -2555,8 +2559,164 @@ class LoopbackProxyCase(unittest.TestCase):
                 body += part
             return body
 
+    @staticmethod
+    def udp_from(source, port, packet=QUERY, timeout=4):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(timeout)
+            sock.bind((source, 0))
+            sock.sendto(packet, (source, port))
+            return sock.recv(4096)
+
+    def second_source(self):
+        """A second local IPv4 address that can act as a distinct client."""
+        if SECOND_ADDRESS == '127.0.0.1':
+            self.skipTest('no second local address')
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.bind((SECOND_ADDRESS, 0))
+        except OSError as error:
+            self.skipTest(f'{SECOND_ADDRESS} is not usable as a client address: {error}')
+        return SECOND_ADDRESS
+
     def stat(self, metrics, name):
         return Tests.metric(Tests.metrics(self, metrics), name)
+
+    def wait_stat(self, metrics, name, value, timeout=4):
+        deadline = time.monotonic() + timeout
+        while True:
+            got = self.stat(metrics, name)
+            if got == value:
+                return
+            self.assertLess(time.monotonic(), deadline, f'{name} stayed {got}, expected {value}')
+            time.sleep(.02)
+
+
+class ClientAccessTests(LoopbackProxyCase):
+    DENIED = 'dnsp_client_denied_total{transport="%s"}'
+    LIMITED = 'dnsp_queries_source_limited_total{transport="%s"}'
+
+    def test_allow_client_serves_only_listed_networks(self):
+        other = self.second_source()
+        for spec in (f'{other}/32', other):
+            with self.subTest(allow=spec), self.upstream() as server, \
+                 self.proxy(server, '-l', '0.0.0.0', '--allow-client', spec) as (port, metrics):
+                self.assertEqual(self.stat(metrics, 'dnsp_client_acl_networks'), 1)
+                reply = self.udp_from(other, port)
+                self.assertEqual((reply[:2], reply[3] & 15), (QUERY[:2], 0))
+                self.assertEqual(self.tcp(port, source=other)[:2], QUERY[:2])
+                # Datagrams from other sources are dropped without a reply, TCP is closed.
+                with self.assertRaises(socket.timeout):
+                    self.udp_from('127.0.0.1', port, timeout=.6)
+                with self.assertRaises((AssertionError, ConnectionError)):
+                    self.tcp(port, source='127.0.0.1')
+                self.wait_stat(metrics, self.DENIED % 'udp', 1)
+                self.wait_stat(metrics, self.DENIED % 'tcp', 1)
+                self.assertEqual(server.received, [QUERY, QUERY])  # denied traffic never reaches the upstream
+
+    def test_allow_client_matches_prefixes_bit_by_bit_and_any_listed_network(self):
+        other = self.second_source()
+        base = int(ipaddress.IPv4Address(other)) & ~1
+        neighbour = str(ipaddress.ip_network((base ^ 2, 31)))
+        cases = (
+            # Host bits in the argument are cleared before matching.
+            ((f'{other}/31',), True),
+            ((f'{ipaddress.IPv4Address(base | 1)}/31',), True),
+            ((neighbour,), False),
+            ((neighbour, '10.255.255.255/32', f'{other}/32'), True),
+            (('0.0.0.0/0',), True),
+            (('0.0.0.0/32',), False),
+            # IPv6 networks never match an IPv4 client.
+            (('::1/128', '2001:db8::/32', '::/0'), False),
+        )
+        for allow, served in cases:
+            arguments = [item for network in allow for item in ('--allow-client', network)]
+            with self.subTest(allow=allow), self.upstream() as server, \
+                 self.proxy(server, '-l', '0.0.0.0', *arguments) as (port, metrics):
+                if served:
+                    self.assertEqual(self.udp_from(other, port)[:2], QUERY[:2])
+                else:
+                    with self.assertRaises(socket.timeout):
+                        self.udp_from(other, port, timeout=.6)
+                    self.wait_stat(metrics, self.DENIED % 'udp', 1)
+                    self.assertEqual(server.received, [])
+
+    def test_without_allow_client_every_source_is_served(self):
+        other = self.second_source()
+        with self.upstream() as server, self.proxy(server, '-l', '0.0.0.0') as (port, metrics):
+            self.assertEqual(self.stat(metrics, 'dnsp_client_acl_networks'), 0)
+            for source in ('127.0.0.1', other):
+                self.assertEqual(self.udp_from(source, port)[:2], QUERY[:2])
+                self.assertEqual(self.tcp(port, source=source)[:2], QUERY[:2])
+            self.assertEqual(self.stat(metrics, self.DENIED % 'udp'), 0)
+            self.assertEqual(self.stat(metrics, self.DENIED % 'tcp'), 0)
+
+    def test_invalid_client_network_options_are_rejected(self):
+        values = ('', 'localhost', '10.0.0.0/33', '::1/129', '10.0.0.1/', '10.0.0.1/-1', '10.0.0.1/8x',
+                  '10.0.0.1/0008', '/8', 'fe80::1%lo', '10.0.0.256', '1.2.3', '::1::2')
+        for value in values:
+            with self.subTest(value=value):
+                result = subprocess.run([str(BINARY), '--allow-client', value],
+                                        capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(b'invalid --allow-client', result.stderr)
+        crowded = [item for i in range(65) for item in ('--allow-client', f'10.0.{i}.0/24')]
+        result = subprocess.run([str(BINARY), *crowded], capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(b'too many --allow-client', result.stderr)
+        for value in ('0', '129', 'x'):
+            with self.subTest(inflight=value):
+                result = subprocess.run([str(BINARY), '--max-inflight-per-source', value],
+                                        capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(b'invalid --max-inflight-per-source', result.stderr)
+
+    def test_one_source_cannot_hold_more_than_its_share_of_request_slots(self):
+        other = self.second_source()
+
+        def packet(i):
+            return query(65100 + i, edns=1232, ident=100 + i)  # distinct, never coalesced or cached
+        with self.upstream('wait_answer') as server, \
+             self.proxy(server, '-l', '0.0.0.0', '--max-inflight-per-source', '2',
+                        connect_ms=1500, total_ms=10000) as (port, metrics), \
+             socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as held, \
+             socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as spare:
+            self.assertEqual(self.stat(metrics, 'dnsp_queries_per_source_capacity'), 2)
+            held.settimeout(5)
+            spare.settimeout(5)
+            held.bind(('127.0.0.1', 0))
+            spare.bind((other, 0))
+            for i in range(2):
+                held.sendto(packet(i), ('127.0.0.1', port))
+            self.wait_stat(metrics, 'dnsp_queries_inflight', 2)
+            # Every further query from the same address is refused at once, whatever its port or transport.
+            limited = self.udp_from('127.0.0.1', port, packet(2))
+            self.assertEqual((limited[:2], limited[3] & 15), (packet(2)[:2], 2))
+            limited = self.tcp(port, packet(3))
+            self.assertEqual((limited[:2], limited[3] & 15), (packet(3)[:2], 2))
+            self.wait_stat(metrics, self.LIMITED % 'udp', 1)
+            self.wait_stat(metrics, self.LIMITED % 'tcp', 1)
+            self.assertEqual(self.stat(metrics, 'dnsp_overload_total'), 0)  # not the global capacity
+            self.assertEqual(len(server.received), 2)
+            # Another source is unaffected and its slot is accounted separately.
+            spare.sendto(packet(4), (other, port))
+            self.wait_stat(metrics, 'dnsp_queries_inflight', 3)
+            server.release.set()
+            for sock, expected in ((held, {100, 101}), (spare, {104})):
+                got = set()
+                for _ in expected:
+                    reply = sock.recv(4096)
+                    self.assertEqual(reply[3] & 15, 0)
+                    got.add(struct.unpack_from('!H', reply)[0])
+                self.assertEqual(got, expected)
+            # Completed queries release their slots.
+            again = self.udp_from('127.0.0.1', port, packet(5))
+            self.assertEqual((again[:2], again[3] & 15), (packet(5)[:2], 0))
+            self.assertEqual(self.stat(metrics, self.LIMITED % 'udp'), 1)
+
+    def test_default_source_share_leaves_room_for_other_sources(self):
+        with self.upstream() as server, self.proxy(server) as (port, metrics):
+            self.assertEqual(self.stat(metrics, 'dnsp_queries_per_source_capacity'), 96)
+            self.assertEqual(self.stat(metrics, 'dnsp_queries_capacity'), 128)
 
 
 class EdnsPrivacyTests(LoopbackProxyCase):
