@@ -30,7 +30,8 @@ enum { DNS_HEADER=12, UDP_RX_MAX=65527, UDP_REPLY_MAX=4096, UDP_REPLY_DEFAULT=12
        MIN_TIMEOUT_MS=100, MAX_DOH_TIMEOUT_MS=60000, MAX_TCP_TIMEOUT_MS=600000,
        DNS_OPT_SIZE=11, CACHE_MAX_ENTRIES=1024, CACHE_MAX_QUERY=DNS_HEADER+255+4+DNS_OPT_SIZE,
        CACHE_MAX_REPLY=4096, CACHE_MAX_ANSWERS=128, CACHE_MAX_TTL=3600,
-       CACHE_WAYS=2, CACHE_MAX_KEY=3+255 };
+       CACHE_WAYS=2, CACHE_MAX_KEY=3+255,
+       CACHE_STALE_TTL=30, CACHE_STALE_MAX_SECONDS=259200 }; /* RFC 8767 suggests 30 s and 1-3 days */
 enum { MAX_IDLE_EASIES=16, MAX_PARALLEL_BACKUPS=16 };
 /* Queries a TCP connection may have outstanding (dispatched upstream or with
  * the reply not yet written). Beyond that, frames wait in the kernel buffer. */
@@ -320,7 +321,8 @@ typedef struct {
       truncated,requests_new_connections,requests_reused_connections,easy_handles_reused,
       http1,http2,http3,socket_callbacks,timer_callbacks,timer_fires,
       tcp_accepted,tcp_rejected_source,tcp_rejected_capacity,tcp_closed,tcp_keepalive_queries,tcp_pipeline_buffered,
-      tcp_half_closes,tcp_idle_timeouts,tcp_io_timeouts,tcp_cancelled_upstream,cache_hits,cache_misses;
+      tcp_half_closes,tcp_idle_timeouts,tcp_io_timeouts,tcp_cancelled_upstream,cache_hits,cache_misses,
+      cache_stale_served;
     uint64_t udp_queries_coalesced,client_rcodes[RCODE_BUCKETS];
     Histogram upstream_phase[PHASE_COUNT];
     Histogram client_latency[2],upstream_latency;
@@ -420,6 +422,7 @@ static long upstream_hedge_ms;
 static long failover_primary_share=50;
 static CacheEntry *answer_cache;
 static size_t cache_entries;
+static uint64_t serve_stale_ms; /* 0: expired entries are never served */
 static PolicyConfig policy_config;
 static Policy *domain_policy;
 static PolicyWorker policy_worker;
@@ -863,6 +866,10 @@ static bool cache_key_for(const unsigned char *p,size_t n,const DnsInfo *info,Ca
 static bool cache_entry_live(const CacheEntry *entry,uint64_t now) {
     return entry->key_len && now>=entry->received_ms && now<entry->expires_ms;
 }
+/* Live, or expired but still inside the --serve-stale window. */
+static bool cache_entry_retained(const CacheEntry *entry,uint64_t now) {
+    return entry->key_len && now>=entry->received_ms && now<entry->expires_ms+serve_stale_ms;
+}
 /* A key maps to one set of CACHE_WAYS adjacent entries. */
 static CacheEntry *cache_set_for(const CacheKey *key,size_t *ways) {
     size_t sets=(cache_entries+CACHE_WAYS-1)/CACHE_WAYS;
@@ -873,6 +880,14 @@ static CacheEntry *cache_set_for(const CacheKey *key,size_t *ways) {
 static bool cache_entry_matches(const CacheEntry *entry,const CacheKey *key) {
     return entry->key_len==key->len && memcmp(entry->key,key->bytes,key->len)==0;
 }
+/* The matching entry while it is live or, with --serve-stale, recently expired. */
+static CacheEntry *cache_find_retained(const CacheKey *key,uint64_t now) {
+    size_t ways;
+    CacheEntry *set=cache_set_for(key,&ways);
+    for(size_t i=0;i<ways;i++)
+        if(cache_entry_retained(&set[i],now) && cache_entry_matches(&set[i],key)) return &set[i];
+    return NULL;
+}
 static CacheEntry *cache_find(const CacheKey *key,uint64_t now) {
     size_t ways;
     CacheEntry *set=cache_set_for(key,&ways);
@@ -880,8 +895,8 @@ static CacheEntry *cache_find(const CacheKey *key,uint64_t now) {
         if(cache_entry_live(&set[i],now) && cache_entry_matches(&set[i],key)) return &set[i];
     return NULL;
 }
-/* Reuse the way holding this key, else a free or expired way, else evict the
- * least recently used one. */
+/* Reuse the way holding this key, else a free way or one past its stale window,
+ * else evict the least recently used one. */
 static CacheEntry *cache_victim(const CacheKey *key,uint64_t now) {
     size_t ways;
     CacheEntry *set=cache_set_for(key,&ways),*victim=NULL;
@@ -889,8 +904,8 @@ static CacheEntry *cache_victim(const CacheKey *key,uint64_t now) {
         CacheEntry *entry=&set[i];
         if(entry->key_len && cache_entry_matches(entry,key)) return entry;
         if(!victim) {victim=entry;continue;}
-        if(!cache_entry_live(victim,now)) continue; /* a free way is already chosen */
-        if(!cache_entry_live(entry,now) || entry->used_ms<victim->used_ms) victim=entry;
+        if(!cache_entry_retained(victim,now)) continue; /* a free way is already chosen */
+        if(!cache_entry_retained(entry,now) || entry->used_ms<victim->used_ms) victim=entry;
     }
     return victim;
 }
@@ -1089,10 +1104,14 @@ static void cache_store(Query *q,const DnsInfo *info,uint64_t age_ms) {
         memcpy(entry->reply,q->response,q->resp_len);
     }
 }
-static bool cache_reply(Query *q,const unsigned char *request) {
-    if(!q->cache_key.len) return false;
-    uint64_t now=dnsp_clock_ms(true);
-    CacheEntry *entry=cache_find(&q->cache_key,now);
+static void set_ttl(unsigned char *field,uint32_t ttl) {
+    field[0]=(unsigned char)(ttl>>24);field[1]=(unsigned char)(ttl>>16);
+    field[2]=(unsigned char)(ttl>>8);field[3]=(unsigned char)ttl;
+}
+/* Answer from ENTRY.  A live entry has its TTLs aged.  An expired one (only
+ * possible with --serve-stale) is a stale answer under RFC 8767: every TTL is
+ * CACHE_STALE_TTL so resolvers ask again soon, and AD is never asserted. */
+static bool cache_send(Query *q,const unsigned char *request,CacheEntry *entry,uint64_t now) {
     if(!entry || (!q->client && entry->reply_len>q->info.udp_limit) ||
        entry->reply_len<DNS_HEADER+q->info.qname_len+4) return false;
     entry->used_ms=now;
@@ -1102,10 +1121,28 @@ static bool cache_reply(Query *q,const unsigned char *request) {
     /* The key ignores QNAME case. The stored question is uncompressed at the
      * same length, so restore this caller's spelling for 0x20 validation. */
     memcpy(reply+DNS_HEADER,request+DNS_HEADER,q->info.qname_len);
-    uint64_t age_ms=entry->age_ms+(now-entry->received_ms);
-    for(size_t i=0;i<entry->ttls.count;i++) age_ttl(reply+entry->ttls.offset[i],age_ms/1000u);
+    if(cache_entry_live(entry,now)) {
+        uint64_t age_ms=entry->age_ms+(now-entry->received_ms);
+        for(size_t i=0;i<entry->ttls.count;i++) age_ttl(reply+entry->ttls.offset[i],age_ms/1000u);
+    } else {
+        for(size_t i=0;i<entry->ttls.count;i++) set_ttl(reply+entry->ttls.offset[i],CACHE_STALE_TTL);
+        reply[3]&=(unsigned char)~0x20;
+        metrics.cache_stale_served++;
+    }
     reply_dns(q,reply,entry->reply_len,0,true);
     return true;
+}
+static bool cache_reply(Query *q,const unsigned char *request) {
+    if(!q->cache_key.len) return false;
+    uint64_t now=dnsp_clock_ms(true);
+    return cache_send(q,request,cache_find(&q->cache_key,now),now);
+}
+/* The upstream failed for a query that has no fresh answer: serve an expired one if allowed. */
+static bool cache_stale_reply(Query *q,const unsigned char *request,size_t request_len) {
+    CacheKey key;
+    if(!serve_stale_ms || !cache_key_for(request,request_len,&q->info,&key)) return false;
+    uint64_t now=dnsp_clock_ms(true);
+    return cache_send(q,request,cache_find_retained(&key,now),now);
 }
 static void record_client_query(Client *client) {
     if(client) {
@@ -1555,7 +1592,7 @@ static void complete(Query *q,CURLcode code,bool deadline_expired) {
         }
         if(!q->hedge_launched && retry_stale_connection(q,code,status,proxy_status,connects)) return;
         if(!q->hedge_launched && retry_on_backup(q,code,status,proxy_status)) return;
-        send_error(q,q->request,2);
+        if(!cache_stale_reply(q,q->request,q->req_len)) send_error(q,q->request,2);
     }
     Client *client=q->client;
     bool attached=client && client->fd!=DNSP_BAD_SOCKET && client->generation==q->generation;
@@ -1602,7 +1639,10 @@ static bool submit_until(unsigned char *data,size_t len,Client *client,dnsp_sock
     long timeout_ms=doh_timeout_ms;
     if(deadline_ms) {
         uint64_t now=clock_ms();
-        if(now>=deadline_ms) {send_error(&pending,data,2);return true;}
+        if(now>=deadline_ms) {
+            if(!cache_stale_reply(&pending,data,len)) send_error(&pending,data,2);
+            return true;
+        }
         if(deadline_ms-now<(uint64_t)timeout_ms) timeout_ms=(long)(deadline_ms-now);
     } else if(endpoint==&primary) (void)cache_key_for(data,len,&info,&pending.cache_key);
     if(pending.cache_key.len) {
@@ -1929,7 +1969,7 @@ static void report_status(uint64_t uptime_ms,const char *bindip,int port,int met
             " blocked_queries=%" PRIu64 " blocked_aliases=%" PRIu64 " blocklist_generation=%" PRIu64
             " blocklist_entries=%zu allowlist_entries=%zu blocklist_bytes=%zu reload_failures=%" PRIu64
             " client_acl_networks=%zu client_denied=%" PRIu64 " source_limited=%" PRIu64
-            " max_inflight_per_source=%zu\n",
+            " max_inflight_per_source=%zu serve_stale_s=%" PRIu64 " stale_answers=%" PRIu64 "\n",
             uptime_ms,bindip,port,metrics_port,primary.loopback_http?"http":"https",http_preference,
             primary.bootstrap?"enabled":"disabled",backup.url?"enabled":"disabled",
             max_host_connections,doh_connect_ms,doh_timeout_ms,failover_primary_share,
@@ -1946,7 +1986,8 @@ static void report_status(uint64_t uptime_ms,const char *bindip,int port,int met
             domain_policy?domain_policy->deny.count:0,domain_policy?domain_policy->allow.count:0,
             domain_policy?domain_policy->bytes:0,policy_reload_failed,
             allow_net_count,metrics.client_denied[0]+metrics.client_denied[1],
-            metrics.source_limited[0]+metrics.source_limited[1],source_inflight_limit);
+            metrics.source_limited[0]+metrics.source_limited[1],source_inflight_limit,
+            serve_stale_ms/1000u,metrics.cache_stale_served);
 }
 static bool append_histogram(char *body,size_t cap,size_t *used,const char *name,
                              const char *label,const char *value,const Histogram *hist) {
@@ -2201,9 +2242,16 @@ static void metric_response(MetricClient *c) {
         "dnsp_client_acl_networks %zu\n"
         "# HELP dnsp_queries_per_source_capacity Request slots one IPv4 address or IPv6 /64 may hold.\n"
         "# TYPE dnsp_queries_per_source_capacity gauge\n"
-        "dnsp_queries_per_source_capacity %zu\n",
+        "dnsp_queries_per_source_capacity %zu\n"
+        "# HELP dnsp_cache_stale_answers_total Expired cache entries served because the upstream failed (--serve-stale).\n"
+        "# TYPE dnsp_cache_stale_answers_total counter\n"
+        "dnsp_cache_stale_answers_total %" PRIu64 "\n"
+        "# HELP dnsp_cache_stale_window_seconds How long past expiry an entry may be served stale; 0 disables.\n"
+        "# TYPE dnsp_cache_stale_window_seconds gauge\n"
+        "dnsp_cache_stale_window_seconds %" PRIu64 "\n",
         metrics.client_denied[0],metrics.client_denied[1],metrics.source_limited[0],
-        metrics.source_limited[1],allow_net_count,source_inflight_limit);
+        metrics.source_limited[1],allow_net_count,source_inflight_limit,
+        metrics.cache_stale_served,serve_stale_ms/1000u);
     if(extra<0 || (size_t)extra>=sizeof(body)-used) {close_metric(c);return;}
     used+=(size_t)extra;
     extra=snprintf(body+used,sizeof(body)-used,
@@ -2469,6 +2517,8 @@ static void usage(FILE *stream,const char *program) {
             "  --doh-connect-ms MS          Upstream connection deadline, %d..%d (default %d)\n"
             "  --doh-timeout-ms MS          Total upstream deadline, %d..%d (default %d)\n"
             "  --cache-entries N            In-memory DNS cache slots, 0..%d (default disabled)\n"
+            "  --serve-stale SECONDS        Answer from an expired cache entry for up to this long when the\n"
+            "                               upstream fails, 0..%d (default 0 = never; needs --cache-entries)\n"
             "  --blocklist FILE             Domain/hosts denylist; repeat up to 64 total files\n"
             "  --allowlist FILE             Domain/hosts exceptions; repeatable\n"
             "  --block-response MODE        refused (default), nxdomain, nodata or null\n"
@@ -2480,7 +2530,8 @@ static void usage(FILE *stream,const char *program) {
             program,MAX_ACTIVE,MAX_ACTIVE*3/4,MAX_CLIENTS,TCP_MAX_PER_SOURCE,MIN_TIMEOUT_MS,MAX_TCP_TIMEOUT_MS,TCP_IDLE_MS,
             MIN_TIMEOUT_MS,MAX_TCP_TIMEOUT_MS,TCP_IO_MS,
             MIN_TIMEOUT_MS,MAX_DOH_TIMEOUT_MS,DOH_CONNECT_MS,
-            MIN_TIMEOUT_MS,MAX_DOH_TIMEOUT_MS,DOH_TIMEOUT_MS,CACHE_MAX_ENTRIES,UDP_REPLY_MAX,UDP_REPLY_DEFAULT);
+            MIN_TIMEOUT_MS,MAX_DOH_TIMEOUT_MS,DOH_TIMEOUT_MS,CACHE_MAX_ENTRIES,CACHE_STALE_MAX_SECONDS,
+            UDP_REPLY_MAX,UDP_REPLY_DEFAULT);
 }
 static int dnsp_run(int argc,char **argv) {
     const char *bindips[MAX_LISTENERS]={"127.0.0.1"},*bootstrap_address=NULL;
@@ -2595,7 +2646,15 @@ static int dnsp_run(int argc,char **argv) {
             if(value<0) {fprintf(stderr,"invalid --cache-entries (0..%d)\n",CACHE_MAX_ENTRIES);return 2;}
             cache_entries=(size_t)value;
         }
+        else if(!strcmp(argv[i],"--serve-stale") && i+1<argc) {
+            long value=parse_range(argv[++i],0,CACHE_STALE_MAX_SECONDS);
+            if(value<0) {fprintf(stderr,"invalid --serve-stale (0..%d seconds)\n",CACHE_STALE_MAX_SECONDS);return 2;}
+            serve_stale_ms=(uint64_t)value*1000u;
+        }
         else {usage(stderr,argv[0]);return 2;}
+    }
+    if(serve_stale_ms && !cache_entries) {
+        fprintf(stderr,"--serve-stale requires --cache-entries\n");return 2;
     }
     if(!bind_count) bind_count=1;
     if(!has_deny && (policy_config.count || check_policy || policy_options)) {

@@ -291,6 +291,7 @@ Run `./dnsp-modern --help` for the options available in your build.
 | `--doh-connect-ms MS` | Deadline for the upstream connection phase, 100–60000 ms | `1500` |
 | `--doh-timeout-ms MS` | Total deadline for an upstream request, 100–60000 ms | `3000` |
 | `--cache-entries N` | In-memory DNS answer cache slots, 0–1024 | `0` (disabled) |
+| `--serve-stale SECONDS` | Serve an expired cache entry for up to this long after expiry, but only when the upstream fails, 0–259200; requires `--cache-entries` | `0` (never) |
 | `--blocklist FILE` / `--allowlist FILE` | Repeatable domain/hosts policy files; allow rules override denies for the same name | Filtering disabled |
 | `--block-response MODE` | `refused`, `nxdomain`, `nodata` or `null` | `refused` |
 | `--blocklist-reload-ms MS` | Background file checks, 100–86400000 ms; 0 disables automatic checks | `5000` |
@@ -533,13 +534,24 @@ Zero-TTL answers and HTTP responses with reuse restrictions such as `no-store`,
 proxy always sends the same upstream `Accept` value. Other `Vary` values skip
 storage. The cache accepts numeric
 `max-age` and `s-maxage` and conservatively skips unfamiliar cache directives.
-Expired entries are never served, even during upstream failure.
+Expired entries are not served unless `--serve-stale` is set.
 [RFC 8484 cache interaction](https://www.rfc-editor.org/rfc/rfc8484.html#section-5.1)
+
+With `--serve-stale SECONDS` an expired entry stays usable for that long after
+it expires ([RFC 8767](https://www.rfc-editor.org/rfc/rfc8767)). It is used only
+when the upstream could not provide an answer: the proxy still asks the upstream
+first, then the backup if one is configured, and answers from the expired entry
+only if every attempt failed. The stale answer carries a TTL of 30 seconds so
+resolvers ask again soon, never has the AD flag, and is counted in
+`dnsp_cache_stale_answers_total`. Once the upstream recovers, the next query
+fetches and stores a fresh answer. An expired entry is kept in preference to
+older ones until its window ends. There is no background refresh or prefetch,
+and a stale answer is subject to the same size limit as a cache hit.
 
 Storage is allocated once, with at most 4 KiB of reply data per slot plus
 metadata. Slots are grouped in pairs (2-way set-associative): a new entry
-replaces an expired or empty slot in its pair, otherwise the least recently
-used one. Restarting
+replaces an empty slot or one past its retention (expiry, or the end of the
+`--serve-stale` window) in its pair, otherwise the least recently used one. Restarting
 the process clears the cache. Hit and miss counts are also in the `SIGUSR1`
 status report. Misses count eligible queries that did not get a cached reply.
 
@@ -603,6 +615,7 @@ Useful Prometheus-compatible series:
 | `dnsp_tcp_connections_rejected_total{reason="source_limit"}` / `{reason="capacity"}` | DNS/TCP connections closed at admission due to the per-source limit or a full table |
 | `dnsp_client_denied_total{transport="udp"}` / `{transport="tcp"}` | Datagrams dropped or connections closed because the client is outside `--allow-client` |
 | `dnsp_queries_source_limited_total{transport="udp"}` / `{transport="tcp"}` | Queries answered `SERVFAIL` because their source already held `--max-inflight-per-source` request slots |
+| `dnsp_cache_stale_answers_total`, `dnsp_cache_stale_window_seconds` | Expired cache entries served because the upstream failed, and the configured `--serve-stale` window |
 | `dnsp_client_acl_networks`, `dnsp_queries_per_source_capacity` | Configured `--allow-client` networks (0 serves everyone) and the per-source slot limit |
 | `dnsp_udp_queries_coalesced_total` | UDP datagrams that joined an active transfer, including retransmits |
 | `dnsp_upstream_requests_total` | Submitted upstream DoH requests |

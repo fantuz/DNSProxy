@@ -2480,10 +2480,11 @@ class LoopbackProxyCase(unittest.TestCase):
     """One fake DoH upstream, one proxy and the wire helpers shared by policy tests."""
 
     @contextmanager
-    def upstream(self, mode='answer', address=b'\xc0\x00\x02\x01'):
-        with FailoverHTTP(('127.0.0.1', 0), FailoverDoH) as server:
+    def upstream(self, mode='answer', address=b'\xc0\x00\x02\x01', handler=FailoverDoH):
+        with FailoverHTTP(('127.0.0.1', 0), handler) as server:
             server.mode = mode
             server.address = address
+            server.ttl, server.failing, server.authentic = 60, False, False  # used by StaleDoH
             server.accept_delay = 0
             server.received = []
             server.tunnels = []
@@ -2589,6 +2590,145 @@ class LoopbackProxyCase(unittest.TestCase):
                 return
             self.assertLess(time.monotonic(), deadline, f'{name} stayed {got}, expected {value}')
             time.sleep(.02)
+
+
+class StaleDoH(DoH):
+    """An upstream whose answers, TTL and health the test changes while the proxy runs."""
+
+    def do_POST(self):
+        data = self.rfile.read(int(self.headers['Content-Length']))
+        self.server.received.append(data)
+        if self.server.failing == 'drop':  # a transport failure, which is what triggers the backup
+            self.close_connection = True
+            return
+        if self.server.failing:
+            self.send_error(503)
+            return
+        end = question_end(data)
+        record = rr(1, self.server.address, ttl=self.server.ttl)
+        flags = 0x8180 | (0x20 if self.server.authentic else 0)
+        response = data[:2] + struct.pack('!HHHHH', flags, 1, 1, 0, 0) + data[12:end] + record
+        self.send_response_only(200)
+        self.send_header('Content-Type', 'application/dns-message')
+        self.send_header('Content-Length', str(len(response)))
+        self.end_headers()
+        self.wfile.write(response)
+
+
+class ServeStaleTests(LoopbackProxyCase):
+    STALE = 'dnsp_cache_stale_answers_total'
+    NEW, OLD = b'\xc0\x00\x02\x09', b'\xc0\x00\x02\x01'
+
+    @staticmethod
+    def parts(reply):
+        """(AD flag, rcode, answer TTL, answer address) of a one-answer reply."""
+        end = question_end(reply)
+        return (bool(reply[3] & 0x20), reply[3] & 15, struct.unpack_from('!I', reply, end + 6)[0], reply[-4:])
+
+    def stale_proxy(self, server, window='2', *extra):
+        return self.proxy(server, '--cache-entries', '16', '--serve-stale', window, *extra)
+
+    def test_expired_answer_is_served_when_the_upstream_fails(self):
+        with self.upstream(handler=StaleDoH) as server, self.stale_proxy(server, '30') as (port, metrics):
+            server.ttl, server.authentic = 1, True
+            self.assertEqual(self.stat(metrics, 'dnsp_cache_stale_window_seconds'), 30)
+            first = self.udp(port)
+            self.assertEqual(self.parts(first), (True, 0, 1, self.OLD))
+            time.sleep(1.2)
+            server.failing = True
+            for send in (self.udp, self.tcp):
+                reply = send(port, QUERY)
+                self.assertEqual(reply[:2], QUERY[:2])
+                # Same answer, but a short TTL, and the upstream's AD claim is not repeated.
+                self.assertEqual(self.parts(reply), (False, 0, 30, self.OLD))
+            self.assertEqual(self.stat(metrics, self.STALE), 2)
+            self.assertEqual(len(server.received), 3)  # one fresh answer, two failed refreshes
+            # A different query ID and QNAME case are restored on a stale reply too.
+            other = bytearray(query(ident=0x4242))
+            other[13] ^= 0x20
+            reply = self.udp(port, bytes(other))
+            self.assertEqual(reply[:2], b'\x42\x42')
+            self.assertEqual(reply[12:12 + len(other) - 16], bytes(other)[12:len(other) - 4])
+
+    def test_stale_window_is_bounded(self):
+        with self.upstream(handler=StaleDoH) as server, self.stale_proxy(server, '1') as (port, metrics):
+            server.ttl = 1
+            self.udp(port)
+            time.sleep(1.2)  # expired, inside the one second window
+            server.failing = True
+            self.assertEqual(self.parts(self.udp(port))[1:3], (0, 30))
+            time.sleep(1.0)  # past ttl + window
+            self.assertEqual(self.udp(port)[3] & 15, 2)
+            self.assertEqual(self.stat(metrics, self.STALE), 1)
+
+    def test_recovery_replaces_the_stale_entry(self):
+        with self.upstream(handler=StaleDoH) as server, self.stale_proxy(server) as (port, metrics):
+            server.ttl = 1
+            self.udp(port)
+            time.sleep(1.2)
+            server.failing = True
+            self.assertEqual(self.parts(self.udp(port))[2:], (30, self.OLD))
+            server.failing, server.ttl, server.address = False, 60, self.NEW
+            fresh = self.parts(self.udp(port))
+            self.assertEqual((fresh[1], fresh[3]), (0, self.NEW))
+            self.assertGreater(fresh[2], 30)  # the real TTL again, not the stale one
+            before = len(server.received)
+            self.assertEqual(self.parts(self.udp(port))[3], self.NEW)  # now an ordinary cache hit
+            self.assertEqual(len(server.received), before)
+            self.assertEqual(self.stat(metrics, self.STALE), 1)
+
+    def test_a_healthy_upstream_is_asked_before_any_stale_answer(self):
+        with self.upstream(handler=StaleDoH) as server, self.stale_proxy(server) as (port, metrics):
+            server.ttl = 1
+            self.udp(port)
+            time.sleep(1.2)
+            server.address = self.NEW
+            self.assertEqual(self.parts(self.udp(port))[3], self.NEW)
+            self.assertEqual(len(server.received), 2)
+            self.assertEqual(self.stat(metrics, self.STALE), 0)
+
+    def test_the_backup_upstream_is_tried_before_a_stale_answer(self):
+        with self.upstream(handler=StaleDoH) as primary, self.upstream(handler=StaleDoH) as backup:
+            url = f'http://127.0.0.1:{backup.server_port}/dns-query'
+            with self.stale_proxy(primary, '30', '--backup-upstream', url) as (port, metrics):
+                primary.ttl = 1
+                self.udp(port)
+                time.sleep(1.2)
+                primary.failing = 'drop'
+                backup.address = self.NEW  # a healthy backup wins over the stale entry
+                self.assertEqual(self.parts(self.udp(port))[2:], (60, self.NEW))
+                self.assertEqual(self.stat(metrics, self.STALE), 0)
+                backup.failing = 'drop'  # with both down the stale entry is the last resort
+                self.assertEqual(self.parts(self.udp(port))[2:], (30, self.OLD))
+                self.assertEqual(self.stat(metrics, self.STALE), 1)
+                self.assertGreaterEqual(len(backup.received), 2)  # a dropped reused connection may be retried once
+
+    def test_without_serve_stale_an_expired_answer_is_never_used(self):
+        with self.upstream(handler=StaleDoH) as server, \
+             self.proxy(server, '--cache-entries', '16') as (port, metrics):
+            server.ttl = 1
+            self.udp(port)
+            time.sleep(1.2)
+            server.failing = True
+            self.assertEqual(self.udp(port)[3] & 15, 2)
+            self.assertEqual(self.stat(metrics, 'dnsp_cache_stale_window_seconds'), 0)
+            self.assertEqual(self.stat(metrics, self.STALE), 0)
+
+    def test_a_name_that_was_never_cached_still_fails(self):
+        with self.upstream(handler=StaleDoH) as server, self.stale_proxy(server) as (port, metrics):
+            server.failing = True
+            self.assertEqual(self.udp(port)[3] & 15, 2)
+            self.assertEqual(self.stat(metrics, self.STALE), 0)
+
+    def test_options_are_validated(self):
+        for arguments, message in ((('--serve-stale', '5'), b'--serve-stale requires --cache-entries'),
+                                   (('--serve-stale', '-1', '--cache-entries', '8'), b'invalid --serve-stale'),
+                                   (('--serve-stale', '259201', '--cache-entries', '8'), b'invalid --serve-stale'),
+                                   (('--serve-stale', 'x', '--cache-entries', '8'), b'invalid --serve-stale')):
+            with self.subTest(arguments=arguments):
+                result = subprocess.run([str(BINARY), *arguments], capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(message, result.stderr)
 
 
 class ClientAccessTests(LoopbackProxyCase):
