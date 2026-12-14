@@ -92,11 +92,14 @@ their original URL rather than overwriting hidden credentials/query parameters.
 
 The editor also exposes the resolver's advanced startup parameters: multiple
 IPv4/IPv6 listeners, multiple blocklists and allowlists, the block response mode
-and reload interval, upstream connection limits, per-source TCP limits, TCP and
-DoH deadlines, and the UDP reply ceiling. Enter one policy file path per line;
-spaces in a path remain part of that argument. Listener addresses can be
-separated by commas or newlines. Values are validated against CLI bounds and
-deadline dependencies before a new process is launched.
+and reload interval, upstream connection limits, per-source TCP and request-slot
+limits, TCP and DoH deadlines, the UDP reply ceiling, a client allow-list,
+stale-answer serving and client-subnet (ECS) forwarding. Enter one policy file
+path per line; spaces in a path remain part of that argument. Listener addresses
+and client networks can be separated by commas or newlines. A client allow-list
+serves only those networks and does not imply loopback, so add `127.0.0.0/8` and
+`::1` to keep local clients. Stale answers need the cache. Values are validated against
+CLI bounds and deadline dependencies before a new process is launched.
 
 Use **Start resolver** in the persistent action strip. The **Launch resolver** tab still shows launch options and a validated command preview. Start and Stop are available on every tab, and the status below them shows launch and stop results. The default is DNS port 5300
 with loopback metrics on 9090, avoiding a conflict with a service on port 53.
