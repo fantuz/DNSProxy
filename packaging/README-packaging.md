@@ -91,12 +91,10 @@ do not replace its stub listener or symlink as part of service setup.
 
 ## Packages and architectures
 
-Release v4.13.1-modern contains 22 deliverables plus `SHA256SUMS`. These include
+The [latest release](https://github.com/fantuz/DNSProxy/releases/latest#downloads) lists 22 deliverables plus `SHA256SUMS`. These include
 eight Linux daemon packages, four Linux GUI packages, two Windows portable ZIPs, two
 resolver/service setup EXEs, two desktop setup EXEs, two matching desktop-runtime
-source ZIPs and two macOS archives. See the
-[4.13.1 release notes](../docs/releases/4.13.1.md). Package metadata records the
-source commit as well as the version.
+source ZIPs and two macOS archives. Package metadata records the source commit as well as the version.
 
 | Distribution | Format | x86-64 | ARM64 |
 | --- | --- | --- | --- |
@@ -112,7 +110,7 @@ foreground launcher on local port 5053 plus a native launchd installation helper
 Those C executables require neither Homebrew nor Rosetta. The optional
 [desktop launcher](../docs/MACOS-GUI.md) and shared Python source are also
 included from release 4.10.0 onward; opening the GUI requires Homebrew
-GTK/PyGObject. The native executables are unsigned and are not notarized.
+GTK/PyGObject. The Mac app, resolver and service helper are ad-hoc signed for integrity. They have no Developer ID signature or Apple notarization. [Verify and open the Mac archive](../docs/MACOS.md#download-and-start).
 
 Build RPMs from a committed checkout on Rocky Linux 9:
 

@@ -56,11 +56,11 @@ by the interface. Monitoring an existing service is read-only. Linux packages,
 bundled Windows desktop installers and a Homebrew-based Mac launcher provide
 the platform-specific distribution formats.
 
-Release **v4.13.3-modern** contains 22 deliverables plus `SHA256SUMS`. These include Linux
+Current releases contain 22 downloadable packages and source bundles plus `SHA256SUMS`. These include Linux
 daemon/GUI packages, Windows portable ZIPs, resolver/service and bundled desktop
 setup EXEs, matching desktop-runtime source ZIPs, and native macOS archives with
 the Finder app for the Homebrew-based GUI. Each build records its source revision in
-addition to the version number. See the [4.13.3 release notes](docs/releases/4.13.3.md).
+addition to the version number. See the [latest release and downloads](https://github.com/fantuz/DNSProxy/releases/latest#downloads).
 
 [Windows setup guide](docs/WINDOWS.md)
 · [macOS setup guide](docs/MACOS.md)
@@ -94,7 +94,7 @@ approved for that item in **System Settings → Privacy & Security → Open Anyw
 [Verify a Mac download and open it](docs/MACOS.md#download-and-start)
 To avoid the approval, [build it with Homebrew](docs/MACOS.md#install-with-homebrew):
 `brew tap fantuz/dnsproxy https://github.com/fantuz/DNSProxy` and
-`brew install fantuz/dnsproxy/dnsp-modern`.
+`brew install fantuz/dnsproxy/dnsp-modern`. The tap may lag behind the latest download while a new formula pin is tested. [Check the version Homebrew offers](docs/MACOS.md#install-with-homebrew).
 
 This project grew out of DNS transport and privacy experiments dating to roughly
 2009–2010 and work surrounding [RFC 8484](https://www.rfc-editor.org/rfc/rfc8484).
@@ -664,6 +664,7 @@ before supplying a replacement. See
 
 ## Packages and releases
 
+The [4.13.4 release notes](docs/releases/4.13.4.md) cover multiple HTTPS bootstrap addresses, in-flight UDP HTTPS/SVCB coalescing, and opt-in DoH transaction-ID normalization.
 The [4.13.3 release notes](docs/releases/4.13.3.md) cover upstream timing and failover improvements.
 The [4.13.2 release notes](docs/releases/4.13.2.md) cover safer Windows service upgrades.
 The [4.13.1 release notes](docs/releases/4.13.1.md) cover macOS launch diagnostics,

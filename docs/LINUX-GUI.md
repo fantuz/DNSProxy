@@ -192,7 +192,7 @@ blocklist. Fields select the executable, literal listen/bootstrap addresses,
 DNS/metrics ports, URLs, cache capacity, primary deadline share, backup delay,
 blocklist and optional CA file. The primary share applies only with a backup
 upstream; turning the backup off keeps the value for the next enabled run. The executable, blocklist and CA fields have file pickers. If changing
-upstream, update or clear its bootstrap address as well. **Validate and apply**
+upstream, update or clear its bootstrap list as well. In 4.13.4 and later, each HTTPS upstream accepts up to eight comma-separated numeric IPv4 or unbracketed IPv6 addresses. **Validate and apply**
 saves valid settings for the next owned run. **Preview command** validates the
 draft and displays a command with URL credentials/query values hidden.
 Start resolver uses the same argument list directly, with no shell. Demo mode
