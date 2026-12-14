@@ -238,9 +238,9 @@ class HedgingTests(unittest.TestCase):
                 self.assertEqual(count, 2)
                 self.assertEqual(self.metric(metric, 'dnsp_client_duration_seconds_bucket{transport="udp",le="+Inf"}'), count)
                 self.assertEqual(self.metric(metric, 'dnsp_upstream_duration_seconds_bucket{le="+Inf"}'), 1)
-                # Every family now carries HELP and TYPE.  Stay well inside the 24 KiB response
+                # Every family now carries HELP and TYPE.  Stay well inside the 32 KiB response
                 # buffer: a body that does not fit closes the scrape without an answer.
-                self.assertLess(len(body), 22528)
+                self.assertLess(len(body), 28672)
 
     def test_invalid_hedging_options_are_rejected(self):
         for arguments in (('--upstream-hedge-ms', '1'), ('--upstream-hedge-ms', '-1'),

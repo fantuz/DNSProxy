@@ -552,8 +552,10 @@ Storage is allocated once, with at most 4 KiB of reply data per slot plus
 metadata. Slots are grouped in pairs (2-way set-associative): a new entry
 replaces an empty slot or one past its retention (expiry, or the end of the
 `--serve-stale` window) in its pair, otherwise the least recently used one. Restarting
-the process clears the cache. Hit and miss counts are also in the `SIGUSR1`
-status report. Misses count eligible queries that did not get a cached reply.
+the process clears the cache. `dnsp_cache_lookups_total` and
+`dnsp_cache_evictions_total` break hits, misses and evictions down by question
+type; a steady eviction rate means `--cache-entries` is too small for the working
+set. Hit and miss totals are also in the `SIGUSR1` status report. Misses count eligible queries that did not get a cached reply.
 
 ## Metrics and observability
 
@@ -615,6 +617,8 @@ Useful Prometheus-compatible series:
 | `dnsp_tcp_connections_rejected_total{reason="source_limit"}` / `{reason="capacity"}` | DNS/TCP connections closed at admission due to the per-source limit or a full table |
 | `dnsp_client_denied_total{transport="udp"}` / `{transport="tcp"}` | Datagrams dropped or connections closed because the client is outside `--allow-client` |
 | `dnsp_queries_source_limited_total{transport="udp"}` / `{transport="tcp"}` | Queries answered `SERVFAIL` because their source already held `--max-inflight-per-source` request slots |
+| `dnsp_cache_lookups_total{qtype="A"\|"AAAA"\|"SVCB"\|"HTTPS",result="hit"\|"miss"}` | Cache lookups of cacheable queries by question type; the hit ratio of one type is `hit / (hit + miss)` |
+| `dnsp_cache_evictions_total{qtype=...}` | Entries that could still be served (live, or inside the `--serve-stale` window) replaced to make room for another question, by the evicted entry's type. Refreshing the same question or reusing an expired slot is not counted |
 | `dnsp_cache_stale_answers_total`, `dnsp_cache_stale_window_seconds` | Expired cache entries served because the upstream failed, and the configured `--serve-stale` window |
 | `dnsp_client_acl_networks`, `dnsp_queries_per_source_capacity` | Configured `--allow-client` networks (0 serves everyone) and the per-source slot limit |
 | `dnsp_udp_queries_coalesced_total` | UDP datagrams that joined an active transfer, including retransmits |

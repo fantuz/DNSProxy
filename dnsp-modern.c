@@ -311,6 +311,14 @@ static const double latency_bounds[LATENCY_BUCKETS]={
     .001,.0025,.005,.01,.025,.05,.1,.25,.5,1,2.5,5,10,60
 };
 enum { RCODE_BADVERS=6, RCODE_OTHER, RCODE_BUCKETS };
+/* The question types the cache accepts, in the order of the per-type counters. */
+enum { CACHE_QTYPES=4 };
+static const uint16_t cache_qtype_codes[CACHE_QTYPES]={1,28,64,65};
+static const char *const cache_qtype_labels[CACHE_QTYPES]={"A","AAAA","SVCB","HTTPS"};
+static size_t cache_qtype_index(uint16_t qtype) {
+    for(size_t i=0;i<CACHE_QTYPES;i++) if(cache_qtype_codes[i]==qtype) return i;
+    return 0; /* unreachable: cache_key_for() only accepts the four types */
+}
 static const char *const rcode_labels[RCODE_BUCKETS]={
     "NOERROR","FORMERR","SERVFAIL","NXDOMAIN","NOTIMP","REFUSED","BADVERS","OTHER"
 };
@@ -329,6 +337,7 @@ typedef struct {
     uint64_t hedges_started,hedges_suppressed,hedges_cancelled,hedge_primary_wins,hedge_backup_wins;
     uint64_t edns_ecs_stripped,edns_cookies_stripped;
     uint64_t client_denied[2],source_limited[2]; /* index 0: UDP, 1: TCP */
+    uint64_t cache_lookups[CACHE_QTYPES][2],cache_evictions[CACHE_QTYPES]; /* [type][0 miss, 1 hit] */
 } Metrics;
 static Metrics metrics;
 static uint64_t resolver_started_ms;
@@ -538,7 +547,7 @@ static void policy_tick(uint64_t now) {
 }
 
 /* Response space includes a fixed-cardinality set of latency buckets. */
-enum { METRICS_BODY_MAX=24576, METRICS_HEADER_MAX=1024 };
+enum { METRICS_BODY_MAX=32768, METRICS_HEADER_MAX=1024 };
 typedef struct {
     dnsp_socket_t fd;uint64_t generation,last_ms;
     char request[512];size_t have;
@@ -1094,6 +1103,10 @@ static void cache_store(Query *q,const DnsInfo *info,uint64_t age_ms) {
     if(now && age_ms<lifetime) {
         CacheEntry *entry=cache_victim(&q->cache_key,now);
         if(!entry) return;
+        /* Replacing an entry that could still be served for another question is an eviction;
+         * refreshing the same question or reusing an expired slot is not. */
+        if(cache_entry_retained(entry,now) && !cache_entry_matches(entry,&q->cache_key))
+            metrics.cache_evictions[cache_qtype_index((uint16_t)((entry->key[1]<<8)|entry->key[2]))]++;
         entry->key_len=q->cache_key.len;
         entry->reply_len=q->resp_len;
         entry->ttls=ttls;
@@ -1648,10 +1661,12 @@ static bool submit_until(unsigned char *data,size_t len,Client *client,dnsp_sock
     if(pending.cache_key.len) {
         if(cache_reply(&pending,data)) {
             metrics.cache_hits++;
+            metrics.cache_lookups[cache_qtype_index(info.qtype)][1]++;
             record_client_query(client);
             return true;
         }
         metrics.cache_misses++;
+        metrics.cache_lookups[cache_qtype_index(info.qtype)][0]++;
     }
     /* Share only unsigned UDP cacheable types without additional records. */
     pending.shareable_udp=!deadline_ms && !client &&
@@ -2254,6 +2269,30 @@ static void metric_response(MetricClient *c) {
         metrics.cache_stale_served,serve_stale_ms/1000u);
     if(extra<0 || (size_t)extra>=sizeof(body)-used) {close_metric(c);return;}
     used+=(size_t)extra;
+    extra=snprintf(body+used,sizeof(body)-used,
+        "# HELP dnsp_cache_lookups_total Lookups of cacheable queries, by question type and result.\n"
+        "# TYPE dnsp_cache_lookups_total counter\n");
+    if(extra<0 || (size_t)extra>=sizeof(body)-used) {close_metric(c);return;}
+    used+=(size_t)extra;
+    for(size_t i=0;i<CACHE_QTYPES;i++)
+        for(int hit=0;hit<2;hit++) {
+            extra=snprintf(body+used,sizeof(body)-used,
+                "dnsp_cache_lookups_total{qtype=\"%s\",result=\"%s\"} %" PRIu64 "\n",
+                cache_qtype_labels[i],hit?"hit":"miss",metrics.cache_lookups[i][hit]);
+            if(extra<0 || (size_t)extra>=sizeof(body)-used) {close_metric(c);return;}
+            used+=(size_t)extra;
+        }
+    extra=snprintf(body+used,sizeof(body)-used,
+        "# HELP dnsp_cache_evictions_total Live or servable cache entries replaced to make room, by evicted question type.\n"
+        "# TYPE dnsp_cache_evictions_total counter\n");
+    if(extra<0 || (size_t)extra>=sizeof(body)-used) {close_metric(c);return;}
+    used+=(size_t)extra;
+    for(size_t i=0;i<CACHE_QTYPES;i++) {
+        extra=snprintf(body+used,sizeof(body)-used,"dnsp_cache_evictions_total{qtype=\"%s\"} %" PRIu64 "\n",
+                       cache_qtype_labels[i],metrics.cache_evictions[i]);
+        if(extra<0 || (size_t)extra>=sizeof(body)-used) {close_metric(c);return;}
+        used+=(size_t)extra;
+    }
     extra=snprintf(body+used,sizeof(body)-used,
         "# HELP dnsp_client_responses_total DNS replies fully written to clients, by wire response code.\n"
         "# TYPE dnsp_client_responses_total counter\n");

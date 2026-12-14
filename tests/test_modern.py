@@ -2605,7 +2605,8 @@ class StaleDoH(DoH):
             self.send_error(503)
             return
         end = question_end(data)
-        record = rr(1, self.server.address, ttl=self.server.ttl)
+        qtype = struct.unpack('!H', data[end - 4:end - 2])[0]
+        record = rr(qtype, self.server.address if qtype == 1 else bytes(range(16)), ttl=self.server.ttl)
         flags = 0x8180 | (0x20 if self.server.authentic else 0)
         response = data[:2] + struct.pack('!HHHHH', flags, 1, 1, 0, 0) + data[12:end] + record
         self.send_response_only(200)
@@ -2729,6 +2730,73 @@ class ServeStaleTests(LoopbackProxyCase):
                 result = subprocess.run([str(BINARY), *arguments], capture_output=True, timeout=5)
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn(message, result.stderr)
+
+
+class CacheStatisticsTests(LoopbackProxyCase):
+    @staticmethod
+    def named(label, qtype=1, ident=0x1234):
+        return (struct.pack('!HHHHHH', ident, 0x0100, 1, 0, 0, 0) + bytes([len(label)]) + label + b'\0' +
+                struct.pack('!HH', qtype, 1))
+
+    def lookups(self, metrics, qtype, result):
+        return self.stat(metrics, f'dnsp_cache_lookups_total{{qtype="{qtype}",result="{result}"}}')
+
+    def evictions(self, metrics, qtype):
+        return self.stat(metrics, f'dnsp_cache_evictions_total{{qtype="{qtype}"}}')
+
+    def test_lookups_and_evictions_are_counted_by_question_type(self):
+        # Two entries form one set, so every name competes for the same two ways.
+        with self.upstream(handler=StaleDoH) as server, \
+             self.proxy(server, '--cache-entries', '2') as (port, metrics):
+            a, aaaa = self.named(b'alpha', 1), self.named(b'beta', 28)
+            for packet in (a, aaaa):
+                self.udp(port, packet)  # two misses fill both ways
+            self.assertEqual((self.lookups(metrics, 'A', 'miss'), self.lookups(metrics, 'AAAA', 'miss')), (1, 1))
+            self.assertEqual(self.udp(port, a)[3] & 15, 0)  # a hit makes alpha the most recently used
+            self.assertEqual((self.lookups(metrics, 'A', 'hit'), self.lookups(metrics, 'AAAA', 'hit')), (1, 0))
+            for qtype in ('A', 'AAAA', 'SVCB', 'HTTPS'):
+                self.assertEqual(self.evictions(metrics, qtype), 0)
+            self.udp(port, self.named(b'gamma', 1))  # a third name evicts the least recently used: beta
+            self.assertEqual(self.evictions(metrics, 'AAAA'), 1)
+            self.assertEqual(self.evictions(metrics, 'A'), 0)
+            # alpha survived, beta did not.
+            before = len(server.received)
+            self.udp(port, a)
+            self.assertEqual(len(server.received), before)
+            self.udp(port, aaaa)
+            self.assertEqual(len(server.received), before + 1)
+            # Fetching beta again evicted the next least recently used entry: gamma (A).
+            self.assertEqual(self.evictions(metrics, 'A'), 1)
+            self.assertEqual((self.lookups(metrics, 'A', 'hit'), self.lookups(metrics, 'A', 'miss')), (2, 2))
+            self.assertEqual((self.lookups(metrics, 'AAAA', 'hit'), self.lookups(metrics, 'AAAA', 'miss')), (0, 2))
+            # The unlabelled totals still add up.
+            self.assertEqual(self.stat(metrics, 'dnsp_cache_hits_total'), 2)
+            self.assertEqual(self.stat(metrics, 'dnsp_cache_misses_total'), 4)
+
+    def test_refreshing_or_reusing_an_expired_slot_is_not_an_eviction(self):
+        # With --serve-stale an expired entry can still be served, so replacing one is a real
+        # eviction, but refreshing the same question in place never is.
+        for stale, expected in ((None, 0), ('30', 1)):
+            arguments = ['--cache-entries', '2'] + (['--serve-stale', stale] if stale else [])
+            with self.subTest(serve_stale=stale), self.upstream(handler=StaleDoH) as server, \
+                 self.proxy(server, *arguments) as (port, metrics):
+                server.ttl = 1
+                packet = self.named(b'alpha')
+                self.udp(port, packet)
+                time.sleep(1.2)
+                self.udp(port, packet)  # same question refreshed in place
+                self.udp(port, self.named(b'beta'))
+                time.sleep(1.2)
+                self.udp(port, self.named(b'gamma'))  # both ways expired
+                total = sum(self.evictions(metrics, qtype) for qtype in ('A', 'AAAA', 'SVCB', 'HTTPS'))
+                self.assertEqual(total, expected)
+
+    def test_every_cacheable_type_has_its_own_series(self):
+        with self.upstream(handler=StaleDoH) as server, self.proxy(server) as (port, metrics):
+            for qtype in ('A', 'AAAA', 'SVCB', 'HTTPS'):
+                for result in ('hit', 'miss'):
+                    self.assertEqual(self.lookups(metrics, qtype, result), 0)
+                self.assertEqual(self.evictions(metrics, qtype), 0)
 
 
 class ClientAccessTests(LoopbackProxyCase):
