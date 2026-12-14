@@ -52,6 +52,23 @@ footer{border-top:1px solid var(--line);padding:25px 0 45px;color:var(--sub);fon
  header .brand{min-height:36px}header .brand span{display:inline}
  .project-links{width:100%;justify-content:space-between;gap:6px}
 }
+
+.project-highlights{container-type:inline-size;display:block;margin:0;padding:30px 0 36px;border-top:1px solid currentColor;color:inherit}
+.project-highlights h2{display:flex;align-items:center;gap:11px;margin:0 0 21px;font-size:clamp(23px,2.4vw,32px);font-weight:650;line-height:1.12;letter-spacing:-.045em}
+.project-highlights h2::before{content:"";width:23px;height:6px;background:var(--accent);flex:none}
+.project-highlights ul{list-style:none;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:22px;margin:0;padding:0}
+.project-highlights li{display:block;margin:0;padding:0;min-width:0}
+.project-highlights h3{margin:0 0 6px;font-size:17px;font-weight:650;line-height:1.2;letter-spacing:-.025em;text-wrap:balance}
+.project-highlights p{margin:0;max-width:65ch;font-size:15px;line-height:1.45;letter-spacing:-.01em;color:var(--sub);text-wrap:pretty}
+.project-highlights a{text-decoration:underline;text-underline-offset:3px;color:var(--ink)}
+@container (max-width:1050px){
+  .project-highlights ul{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .project-highlights li:first-child{grid-column:1/-1}
+}
+@container (max-width:600px){
+  .project-highlights ul{grid-template-columns:1fr;gap:17px}
+  .project-highlights h3{margin-bottom:3px}
+}
 </style>
 </head>
 <body>
@@ -74,6 +91,16 @@ footer{border-top:1px solid var(--line);padding:25px 0 45px;color:var(--sub);fon
 <circle cx="240" cy="135" r="29" fill="#ff602e"/><path d="M224 135H255M240 119 256 135 240 151" fill="none" stroke="#191a1e" stroke-width="6"/>
 <g transform="translate(65 0)"><circle cx="0" cy="24" r="8" stroke="#191a1e" stroke-width="3" fill="#ff602e"/><circle cx="0" cy="61" r="8" stroke="#191a1e" stroke-width="3" fill="#fffbeb"/><circle cx="0" cy="98" r="8" stroke="#191a1e" stroke-width="3" fill="#fffbeb"/><circle cx="0" cy="135" r="8" stroke="#191a1e" stroke-width="3" fill="#ff602e"/><circle cx="0" cy="172" r="8" stroke="#191a1e" stroke-width="3" fill="#fffbeb"/><circle cx="0" cy="209" r="8" stroke="#191a1e" stroke-width="3" fill="#fffbeb"/><circle cx="0" cy="246" r="8" stroke="#191a1e" stroke-width="3" fill="#ff602e"/></g><g transform="translate(415 0)"><circle cx="0" cy="24" r="8" stroke="#191a1e" stroke-width="3" fill="#fffbeb"/><circle cx="0" cy="61" r="8" stroke="#191a1e" stroke-width="3" fill="#ff602e"/><circle cx="0" cy="98" r="8" stroke="#191a1e" stroke-width="3" fill="#fffbeb"/><circle cx="0" cy="135" r="8" stroke="#191a1e" stroke-width="3" fill="#fffbeb"/><circle cx="0" cy="172" r="8" stroke="#191a1e" stroke-width="3" fill="#ff602e"/><circle cx="0" cy="209" r="8" stroke="#191a1e" stroke-width="3" fill="#fffbeb"/><circle cx="0" cy="246" r="8" stroke="#191a1e" stroke-width="3" fill="#fffbeb"/></g>
 <filter id="grain"><feTurbulence type="fractalNoise" baseFrequency=".72" numOctaves="3" stitchTiles="stitch"/></filter><rect width="480" height="270" opacity=".17" filter="url(#grain)" style="mix-blend-mode:multiply"/></svg>
+</section>
+<section class="project-highlights" aria-labelledby="highlights-title">
+  <h2 id="highlights-title">DNSProxy highlights</h2>
+  <ul>
+    <li><h3>Keep your existing DNS clients</h3><p>Applications keep using ordinary DNS over UDP or TCP. DNSProxy forwards their queries over HTTPS and can share one HTTP/2 connection across lookups.</p></li>
+    <li><h3>Serve repeat queries from memory</h3><p>In a <a href="https://github.com/fantuz/DNSProxy/blob/master/docs/benchmarks/linux-doh-2026-11-27/README.md#L35-L54">Linux test</a> with 16 cached names and 32 UDP clients, DNSProxy served 123,410 queries per second. It answered 99% within 0.68 ms.</p></li>
+    <li><h3>Combine duplicate requests</h3><p>Up to nine matching UDP address queries can share one upstream lookup. Each client gets its own query ID back.</p></li>
+    <li><h3>Give slow lookups a second route</h3><p>When the primary resolver is slow, an optional backup can answer in parallel. DNSProxy takes the first valid reply within the original deadline.</p></li>
+    <li><h3>See where time goes</h3><p>Watch query activity and latency on Windows, macOS or Linux. Use Prometheus to track connection reuse and compare client and upstream response times.</p></li>
+  </ul>
 </section>
 <section class="journal">
 <aside><h2>One lookup, round trip</h2><p>DNSProxy grew out of DNS transport experiments around 2009–2010. The current C forwarder is called dnsp-modern.</p></aside>
