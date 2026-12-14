@@ -88,6 +88,12 @@ def sized_query(size):
     return edns_options(base, padding_option(size - len(base)))
 
 
+# EDNS Client Subnet (192.0.2.0/24) and a client cookie: both identify the client.
+ECS_OPTION = struct.pack('!HHHBB', 8, 7, 1, 24, 0) + bytes([192, 0, 2])
+COOKIE_OPTION = struct.pack('!HH', 10, 8) + bytes(range(1, 9))
+LOCAL_OPTION = struct.pack('!HH', 65001, 3) + b'abc'
+
+
 ALT = b'\x03alt\x07example\0'
 SOA = ALT + ALT + struct.pack('!IIIII', 1, 3600, 600, 86400, 60)
 ADDRESS = socket.inet_pton(socket.AF_INET6, '2001:db8::1')
@@ -1245,12 +1251,13 @@ class Tests(unittest.TestCase):
         self.assertTrue(self.udp(query())[2] & 0x80)
 
     def test_questionless_cookie_query_and_upstream_errors(self):
-        cookie = bytearray(query(edns=1232))
-        cookie[4:6] = b'\0\0'
-        cookie = edns_options(cookie[:12] + cookie[len(QUERY):],
-                              struct.pack('!HH', 10, 8) + b'12345678')
-        self.assertEqual(self.udp(cookie), make_response(cookie))
-        self.assertEqual(self.tcp(cookie), make_response(cookie))
+        plain = bytearray(query(edns=1232))
+        plain[4:6] = b'\0\0'
+        plain = bytes(plain[:12] + plain[len(QUERY):])
+        cookie = edns_options(plain, struct.pack('!HH', 10, 8) + b'12345678')
+        # The cookie is removed before forwarding, so the upstream sees (and echoes) a bare OPT.
+        self.assertEqual(self.udp(cookie), make_response(plain))
+        self.assertEqual(self.tcp(cookie), make_response(plain))
         header = cookie[:10] + b'\0\0'
         self.assertEqual(self.tcp(header), make_response(header))
         for typ in (65018, 65019):
@@ -2003,6 +2010,16 @@ class Tests(unittest.TestCase):
                                                        *args, env=env, packet=packet)
                             self.assertEqual(server.received[-1], upstream)
                             self.assertEqual(answer, make_response(packet))
+                    # Identifying options are removed first, so padding sizes the real query.
+                    identified = edns_options(query(edns=1232), ECS_OPTION + option + COOKIE_OPTION)
+                    for enabled, upstream in ((False, unpadded), (True, expected)):
+                        with self.subTest(identified=True, padding=enabled):
+                            args = ['--edns-padding'] if enabled else []
+                            answer = self.isolated_udp(url, '--ca-file', cert,
+                                                       '--bootstrap-address', '127.0.0.1',
+                                                       *args, env=env, packet=identified)
+                            self.assertEqual(server.received[-1], upstream)
+                            self.assertEqual(answer, make_response(unpadded))
                 finally:
                     server.shutdown()
                     thread.join(timeout=3)
@@ -2215,7 +2232,10 @@ class FailoverTests(unittest.TestCase):
                 self.assertEqual(backup.received, [])
 
     def test_ineligible_queries_stay_on_primary(self):
-        cookie = edns_options(query(edns=1232), struct.pack('!HH', 10, 8) + bytes(8))
+        option = edns_options(query(edns=1232), LOCAL_OPTION)
+        # A cookie is stripped before forwarding, leaving the other option, which still keeps
+        # the query on the primary.  A cookie alone becomes eligible (EdnsPrivacyTests).
+        cookie_and_option = edns_options(query(edns=1232), COOKIE_OPTION + LOCAL_OPTION)
         # The fixture treats the synthetic MAC as opaque, as does the proxy.
         mac = bytes(16)
         tsig = (b'\x0bhmac-sha256\0' + bytes(6) + struct.pack('!HH', 300, len(mac)) + mac +
@@ -2223,17 +2243,20 @@ class FailoverTests(unittest.TestCase):
         signed = (QUERY[:10] + b'\0\1' + QUERY[12:] + b'\x03key\0' +
                   struct.pack('!HHIH', 250, 255, 0, len(tsig)) + tsig)
         cases = (
-            ('cookie', cookie), ('signed', signed), ('TKEY', query(249)), ('TSIG', query(250)),
-            ('CHAOS class', QUERY[:-2] + b'\0\3'), ('questionless', QUERY[:4] + bytes(8)),
+            ('option', option, option), ('cookie and option', cookie_and_option, option),
+            ('signed', signed, signed), ('TKEY', query(249), query(249)),
+            ('TSIG', query(250), query(250)),
+            ('CHAOS class', QUERY[:-2] + b'\0\3', QUERY[:-2] + b'\0\3'),
+            ('questionless', QUERY[:4] + bytes(8), QUERY[:4] + bytes(8)),
         )
         with self.endpoint('partial') as primary, self.endpoint() as backup:
             with self.proxy(self.url(primary), self.url(backup)) as (port, _):
-                for name, packet in cases:
+                for name, packet, _ in cases:
                     with self.subTest(query=name):
                         response = self.udp(port, packet)
                         self.assertEqual(response[:2], packet[:2])
                         self.assertEqual(response[3] & 15, 2)
-                self.assertEqual(primary.received, [packet for _, packet in cases])
+                self.assertEqual(primary.received, [forwarded for _, _, forwarded in cases])
                 self.assertEqual(backup.received, [])
 
     def test_coalesced_udp_waiters_keep_ids_on_backup(self):
@@ -2449,6 +2472,160 @@ class FailoverTests(unittest.TestCase):
                 proc = subprocess.run([str(BINARY), *args], capture_output=True, timeout=3)
                 self.assertEqual(proc.returncode, 2, proc.stderr)
                 self.assertIn(b'--backup-', proc.stderr)
+
+
+class LoopbackProxyCase(unittest.TestCase):
+    """One fake DoH upstream, one proxy and the wire helpers shared by policy tests."""
+
+    @contextmanager
+    def upstream(self, mode='answer', address=b'\xc0\x00\x02\x01'):
+        with FailoverHTTP(('127.0.0.1', 0), FailoverDoH) as server:
+            server.mode = mode
+            server.address = address
+            server.accept_delay = 0
+            server.received = []
+            server.tunnels = []
+            server.started = threading.Event()
+            server.release = threading.Event()
+            thread = threading.Thread(target=server.serve_forever,
+                                      kwargs={'poll_interval': .02}, daemon=True)
+            thread.start()
+            try:
+                yield server
+            finally:
+                server.release.set()
+                server.shutdown()
+                thread.join(timeout=3)
+
+    @contextmanager
+    def proxy(self, server, *args, connect_ms=300, total_ms=2000):
+        port, metrics = unused_ports()
+        command = [str(BINARY), '-p', str(port), '-m', str(metrics),
+                   '-s', f'http://127.0.0.1:{server.server_port}/dns-query',
+                   '--doh-connect-ms', str(connect_ms), '--doh-timeout-ms', str(total_ms), *args]
+        with tempfile.TemporaryFile() as log, spawn_proxy(command, stderr=log) as proc:
+            try:
+                deadline = time.monotonic() + float(os.environ.get('DNSP_TEST_STARTUP_TIMEOUT', '12'))
+                while time.monotonic() < deadline and proc.poll() is None:
+                    try:
+                        with socket.create_connection(('127.0.0.1', metrics), timeout=.1):
+                            break
+                    except OSError:
+                        time.sleep(.02)
+                else:
+                    log.seek(0)
+                    self.fail(f'proxy did not start: {log.read()!r}')
+                yield port, metrics
+            finally:
+                terminate_proxy(proc)
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=3)
+                log.seek(0)
+                diagnostic = log.read(8192).decode('utf-8', errors='replace')
+                if sys.exc_info()[0] and diagnostic:
+                    print(f'{BINARY} stderr:\n{diagnostic}', file=sys.stderr, end='')
+                self.assertEqual(proc.returncode, 0, diagnostic)
+
+    @staticmethod
+    def udp(port, packet=QUERY, timeout=4):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(timeout)
+            sock.sendto(packet, ('127.0.0.1', port))
+            return sock.recv(4096)
+
+    @staticmethod
+    def tcp(port, packet=QUERY, timeout=4):
+        with socket.create_connection(('127.0.0.1', port), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            sock.sendall(struct.pack('!H', len(packet)) + packet)
+            size = b''
+            while len(size) < 2:
+                part = sock.recv(2 - len(size))
+                if not part:
+                    raise AssertionError('unexpected TCP EOF')
+                size += part
+            body = b''
+            while len(body) < struct.unpack('!H', size)[0]:
+                part = sock.recv(struct.unpack('!H', size)[0] - len(body))
+                if not part:
+                    raise AssertionError('unexpected TCP EOF')
+                body += part
+            return body
+
+    def stat(self, metrics, name):
+        return Tests.metric(Tests.metrics(self, metrics), name)
+
+
+class EdnsPrivacyTests(LoopbackProxyCase):
+    ECS = 'dnsp_edns_options_stripped_total{option="ecs"}'
+    COOKIE = 'dnsp_edns_options_stripped_total{option="cookie"}'
+
+    def test_ecs_and_cookies_are_removed_over_udp_and_tcp(self):
+        sent = edns_options(query(edns=4096), ECS_OPTION + LOCAL_OPTION + COOKIE_OPTION)
+        kept = edns_options(query(edns=4096), LOCAL_OPTION)
+        with self.upstream() as server, self.proxy(server) as (port, metrics):
+            for reply in (self.udp(port, sent), self.tcp(port, sent)):
+                self.assertEqual(reply[:2], sent[:2])
+                self.assertIn(LOCAL_OPTION, reply)
+                self.assertNotIn(ECS_OPTION, reply)
+                self.assertNotIn(COOKIE_OPTION, reply)
+            self.assertEqual(server.received, [kept, kept])
+            self.assertEqual(self.stat(metrics, self.ECS), 2)
+            self.assertEqual(self.stat(metrics, self.COOKIE), 2)
+
+    def test_other_options_and_clean_queries_are_forwarded_byte_for_byte(self):
+        for name, packet in (('no EDNS', QUERY), ('empty OPT', query(edns=1232)),
+                             ('other option', edns_options(query(edns=4096), LOCAL_OPTION))):
+            with self.subTest(name), self.upstream() as server, self.proxy(server) as (port, metrics):
+                self.udp(port, packet)
+                self.assertEqual(server.received, [packet])
+                self.assertEqual(self.stat(metrics, self.ECS), 0)
+                self.assertEqual(self.stat(metrics, self.COOKIE), 0)
+
+    def test_a_query_that_only_carried_ecs_is_cacheable_once_stripped(self):
+        other_subnet = struct.pack('!HHHBB', 8, 7, 1, 24, 0) + bytes([198, 51, 100])
+        first = edns_options(query(edns=1232), ECS_OPTION)
+        second = edns_options(query(edns=4096, ident=0x4321), other_subnet + COOKIE_OPTION)
+        with self.upstream() as server, self.proxy(server, '--cache-entries', '16') as (port, metrics):
+            self.assertEqual(self.udp(port, first)[:2], first[:2])
+            reply = self.udp(port, second)
+            self.assertEqual(reply[:2], second[:2])
+            self.assertEqual(len(server.received), 1)
+            self.assertEqual(self.stat(metrics, 'dnsp_cache_hits_total'), 1)
+
+    def test_forward_ecs_keeps_the_subnet_but_never_the_cookie(self):
+        sent = edns_options(query(edns=4096), ECS_OPTION + COOKIE_OPTION)
+        kept = edns_options(query(edns=4096), ECS_OPTION)
+        with self.upstream() as server, \
+                self.proxy(server, '--forward-ecs', '--cache-entries', '16') as (port, metrics):
+            self.udp(port, sent)
+            self.udp(port, sent)
+            self.assertEqual(server.received, [kept, kept])  # A subnet-specific query is not cached.
+            self.assertEqual(self.stat(metrics, self.ECS), 0)
+            self.assertEqual(self.stat(metrics, self.COOKIE), 2)
+
+    def test_a_query_with_records_after_the_opt_is_not_rewritten(self):
+        base = edns_options(query(edns=4096), ECS_OPTION + COOKIE_OPTION)
+        trailing = rr(1, b'\xc0\x00\x02\x09', owner=b'\x01x\0', ttl=0)
+        sent = base[:10] + b'\0\2' + base[12:] + trailing
+        with self.upstream() as server, self.proxy(server) as (port, metrics):
+            self.assertEqual(self.udp(port, sent)[:2], sent[:2])
+            self.assertEqual(server.received, [sent])
+            self.assertEqual(self.stat(metrics, self.ECS), 0)
+            self.assertEqual(self.stat(metrics, self.COOKIE), 0)
+
+    def test_stripped_queries_become_eligible_for_failover(self):
+        sent = edns_options(query(edns=4096), COOKIE_OPTION)
+        with self.upstream('stall') as primary, self.upstream(address=b'\xc0\x00\x02\x02') as backup:
+            with self.proxy(primary, '--backup-upstream',
+                            f'http://127.0.0.1:{backup.server_port}/dns-query',
+                            connect_ms=200, total_ms=1600) as (port, metrics):
+                self.assertIn(backup.address, self.udp(port, sent, timeout=6))
+                # The cookie made the query ineligible before; without it the backup can serve it.
+                self.assertEqual(backup.received, [query(edns=4096)])
 
 
 if __name__ == '__main__':

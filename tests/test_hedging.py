@@ -169,10 +169,13 @@ class HedgingTests(unittest.TestCase):
                     self.assertEqual(self.metric(metric, 'dnsp_client_duration_seconds_count{transport="udp"}'), 2)
 
     def test_server_specific_requests_never_start_a_parallel_backup(self):
-        cookie = dns.edns_options(dns.query(edns=1232), struct.pack('!HH', 10, 8) + bytes(8))
+        # Cookies are removed before forwarding, so a cookie alone no longer pins a query to the
+        # primary; any other EDNS option still does, with or without a cookie next to it.
+        option = dns.edns_options(dns.query(edns=1232), dns.LOCAL_OPTION)
+        cookie_and_option = dns.edns_options(dns.query(edns=1232), dns.COOKIE_OPTION + dns.LOCAL_OPTION)
         with self.endpoint('stall') as primary, self.endpoint() as backup:
             with self.proxy(self.url(primary), self.url(backup), total_ms=250) as (port, _):
-                for packet in (cookie, dns.query(249), dns.QUERY[:-2] + b'\0\3'):
+                for packet in (option, cookie_and_option, dns.query(249), dns.QUERY[:-2] + b'\0\3'):
                     self.assertEqual(self.udp(port, packet)[3] & 15, 2)
                 self.assertEqual(backup.received, [])
 
@@ -235,7 +238,9 @@ class HedgingTests(unittest.TestCase):
                 self.assertEqual(count, 2)
                 self.assertEqual(self.metric(metric, 'dnsp_client_duration_seconds_bucket{transport="udp",le="+Inf"}'), count)
                 self.assertEqual(self.metric(metric, 'dnsp_upstream_duration_seconds_bucket{le="+Inf"}'), 1)
-                self.assertLess(len(body), 15360)
+                # Every family now carries HELP and TYPE.  Stay well inside the 24 KiB response
+                # buffer: a body that does not fit closes the scrape without an answer.
+                self.assertLess(len(body), 22528)
 
     def test_invalid_hedging_options_are_rejected(self):
         for arguments in (('--upstream-hedge-ms', '1'), ('--upstream-hedge-ms', '-1'),

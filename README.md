@@ -279,6 +279,7 @@ Run `./dnsp-modern --help` for the options available in your build.
 | `--bootstrap-address IP[,IP…]` | Up to eight IPv4 or unbracketed IPv6 addresses for an HTTPS upstream hostname | Resolve the hostname normally |
 | `--doh-zero-id` | Use transaction ID 0 for eligible upstream HTTPS queries and restore the client ID locally | Disabled |
 | `--edns-padding` | Pad eligible upstream HTTPS DNS queries to a multiple of 128 bytes | Disabled |
+| `--forward-ecs` | Keep client EDNS Client Subnet options in upstream queries; DNS Cookies are always removed | ECS and cookies removed |
 | `--ca-file PEM` | CA certificate bundle for upstream TLS verification | libcurl's default CA bundle |
 | `--upstream-http MODE` | `auto` for HTTP/2 with HTTP/1.1 fallback, or `prefer-h3` for HTTP/3 with TCP fallback | `auto` |
 | `--max-host-connections N` | Maximum upstream connections per host, 1–16 | `8` |
@@ -373,10 +374,29 @@ message limit pass through as sent. The proxy removes response padding from an
 unsigned final EDNS(0) OPT when it added the request padding itself.
 [RFC 8467](https://www.rfc-editor.org/rfc/rfc8467.html#section-4.1)
 
-Padding does not anonymize a query. In particular, it does not strip client
-subnet (ECS) or DNS Cookies. Don't deliberately send these options to an
-upstream you don't trust. DNSProxy does not replay option-bearing DNS requests
-to a backup; its default padding setting remains off.
+Padding does not anonymize a query, and its default setting remains off.
+
+### Client subnet and cookies
+
+An EDNS Client Subnet option ([RFC 7871](https://www.rfc-editor.org/rfc/rfc7871.html))
+tells the upstream operator which network the client is on, and a DNS Cookie
+([RFC 7873](https://www.rfc-editor.org/rfc/rfc7873.html)) is a stable identifier that
+repeats across queries. A DoH upstream is authenticated by TLS, so neither helps
+resolution. By default the proxy removes both from every unsigned query whose final
+record is an EDNS(0) OPT, before the cache, coalescing, failover and padding rules
+see it, and counts them in `dnsp_edns_options_stripped_total`. Other options pass
+through unchanged.
+
+Use `--forward-ecs` to keep client subnet options, for example when a trusted
+upstream should choose a nearby CDN node for your clients. Cookies are still removed.
+A query that keeps an ECS option is not cached, because its answer can depend on the
+subnet. A query with a signature (TSIG or SIG(0)) or with records after the OPT is
+forwarded as sent, since rewriting it would break the signature or the layout the
+parser verified.
+
+Because the options are gone, a query that carried only a cookie or a subnet option
+is cached and replayed to a backup like any plain query. DNSProxy still does not
+replay a query that carries any other option to a backup.
 
 The optional HTTPS-only `--doh-zero-id` follows the
 [RFC 8484 transaction ID recommendation](https://www.rfc-editor.org/rfc/rfc8484.html#section-4.1)
@@ -563,6 +583,7 @@ Useful Prometheus-compatible series:
 | `dnsp_upstream_duration_seconds_bucket`, `_sum`, `_count` | Bounded completed-attempt latency histogram; cancelled attempts excluded |
 | `dnsp_client_duration_seconds_bucket`, `_sum`, `_count` | Complete client reply latency by `transport="udp"` or `"tcp"`, including cache and policy replies |
 | `dnsp_build_info` | Running daemon/libcurl version and built HTTP/2/3 capabilities |
+| `dnsp_edns_options_stripped_total{option="ecs"}`, `{option="cookie"}` | Client subnet and cookie options removed from queries before the upstream request |
 | `dnsp_upstream_hedges_started_total`, `_suppressed_total`, `_cancelled_total` | Parallel backup launches, capacity/setup suppression and cancelled losing attempts |
 | `dnsp_upstream_hedge_wins_total{role="primary"}`, `{role="backup"}` | Validated replies that win a launched race |
 | `dnsp_upstream_hedges_inflight` | Extra parallel attempts; `dnsp_queries_inflight` counts logical queries |

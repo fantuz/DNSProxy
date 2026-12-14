@@ -324,6 +324,7 @@ typedef struct {
     Histogram upstream_phase[PHASE_COUNT];
     Histogram client_latency[2],upstream_latency;
     uint64_t hedges_started,hedges_suppressed,hedges_cancelled,hedge_primary_wins,hedge_backup_wins;
+    uint64_t edns_ecs_stripped,edns_cookies_stripped;
 } Metrics;
 static Metrics metrics;
 static uint64_t resolver_started_ms;
@@ -333,7 +334,7 @@ static CURLM *multi;
 static CURL *idle_easies[MAX_IDLE_EASIES];
 static size_t idle_easy_count;
 static Upstream primary,backup;
-static bool edns_padding,doh_zero_id;
+static bool edns_padding,doh_zero_id,forward_ecs;
 static long upstream_http_version=CURL_HTTP_VERSION_1_1;
 static struct curl_slist *doh_headers;
 static const char *ca_file; /* custom CA bundle for upstream TLS verification */
@@ -1079,6 +1080,37 @@ static void strip_doh_padding(Query *q,const DnsInfo *info) {
     p[start-1]=(unsigned char)rdlen;
     q->resp_len=write_pos;
 }
+/* A client's EDNS Client Subnet (RFC 7871) reveals its network prefix to the upstream
+ * operator, and a DNS cookie (RFC 7873) is a stable identifier across queries. The
+ * HTTPS exchange is authenticated by TLS, so neither helps the resolution. Remove them
+ * in place from the final OPT record. A signed message (TSIG, SIG(0)) or an OPT that is
+ * not the last record is forwarded unchanged, since rewriting it would break the
+ * signature or the layout this parser verified. */
+enum { EDNS_ECS_CODE=8, EDNS_COOKIE_CODE=10 };
+static size_t strip_client_options(unsigned char *p,size_t n,const DnsInfo *info) {
+    if(!info->final_opt_rdlen || info->message_signature) return n;
+    size_t start=info->final_opt_rdlen+2,write_pos=start;
+    uint64_t ecs=0,cookies=0;
+    for(size_t pos=start;pos<n;) {
+        size_t len=4+be16(p+pos+2);
+        uint16_t code=be16(p+pos);
+        bool drop=code==EDNS_COOKIE_CODE || (code==EDNS_ECS_CODE && !forward_ecs);
+        if(drop) {
+            if(code==EDNS_ECS_CODE) ecs++; else cookies++;
+        } else {
+            if(write_pos!=pos) memmove(p+write_pos,p+pos,len);
+            write_pos+=len;
+        }
+        pos+=len;
+    }
+    if(write_pos==n) return n;
+    size_t rdlen=write_pos-start;
+    p[start-2]=(unsigned char)(rdlen>>8);
+    p[start-1]=(unsigned char)rdlen;
+    metrics.edns_ecs_stripped+=ecs;
+    metrics.edns_cookies_stripped+=cookies;
+    return write_pos;
+}
 static bool join_udp_query(const Query *pending,const unsigned char *data) {
     uint64_t arrival=clock_ms();
     UdpWaiter incoming={.peer=pending->peer,.peer_len=pending->peer_len,.local=pending->udp_local,.id=be16(data),
@@ -1100,7 +1132,7 @@ static bool join_udp_query(const Query *pending,const unsigned char *data) {
     available->udp_waiters[available->udp_waiter_count++]=incoming;
     return true;
 }
-static bool submit_until(const unsigned char *data,size_t len,Client *client,dnsp_socket_t udp_fd,
+static bool submit_until(unsigned char *data,size_t len,Client *client,dnsp_socket_t udp_fd,
                          const struct sockaddr_storage *peer,dnsp_socklen_t peer_len,UdpLocal local,
                          uint64_t deadline_ms,Upstream *endpoint,uint64_t request_started_ms);
 static void retry_udp_waiters(const Query *q,size_t count) {
@@ -1463,11 +1495,15 @@ static void complete(Query *q,CURLcode code,bool deadline_expired) {
     if(retries) retry_udp_waiters(q,retries);
     free_query(q);
 }
-static bool submit_until(const unsigned char *data,size_t len,Client *client,dnsp_socket_t udp_fd,
+static bool submit_until(unsigned char *data,size_t len,Client *client,dnsp_socket_t udp_fd,
                          const struct sockaddr_storage *peer,dnsp_socklen_t peer_len,UdpLocal local,
                          uint64_t deadline_ms,Upstream *endpoint,uint64_t request_started_ms) {
     DnsInfo info;
     DnsResult result=dns_parse(data,len,NULL,&info);
+    if(result==DNS_OK) {
+        size_t stripped=strip_client_options(data,len,&info);
+        if(stripped!=len) {len=stripped;result=dns_parse(data,len,NULL,&info);}
+    }
     if(result==DNS_DROP) {metrics.invalid_queries++;return false;}
     Query pending={.req_len=len,.info=info,.client=client,.generation=client?client->generation:0,
                    .client_id=be16(data),
@@ -1554,7 +1590,7 @@ reject:
     send_error(&pending,data,2);
     return true; /* A local reply is queued for a valid TCP query. */
 }
-static bool submit(const unsigned char *data,size_t len,Client *client,dnsp_socket_t udp_fd,
+static bool submit(unsigned char *data,size_t len,Client *client,dnsp_socket_t udp_fd,
                    const struct sockaddr_storage *peer,dnsp_socklen_t peer_len,UdpLocal local) {
     return submit_until(data,len,client,udp_fd,peer,peer_len,local,0,&primary,0);
 }
@@ -2047,10 +2083,15 @@ static void metric_response(MetricClient *c) {
         "dnsp_upstream_hedge_wins_total{role=\"backup\"} %" PRIu64 "\n"
         "# HELP dnsp_upstream_hedges_inflight Extra parallel attempts in flight.\n"
         "# TYPE dnsp_upstream_hedges_inflight gauge\n"
-        "dnsp_upstream_hedges_inflight %zu\n",
+        "dnsp_upstream_hedges_inflight %zu\n"
+        "# HELP dnsp_edns_options_stripped_total EDNS options removed from client queries before they reach the upstream, by option.\n"
+        "# TYPE dnsp_edns_options_stripped_total counter\n"
+        "dnsp_edns_options_stripped_total{option=\"ecs\"} %" PRIu64 "\n"
+        "dnsp_edns_options_stripped_total{option=\"cookie\"} %" PRIu64 "\n",
         DNSP_VERSION,(curl_number>>16)&255u,(curl_number>>8)&255u,curl_number&255u,
         h2?"yes":"no",h3?"yes":"no",metrics.hedges_started,metrics.hedges_suppressed,
-        metrics.hedges_cancelled,metrics.hedge_primary_wins,metrics.hedge_backup_wins,parallel_backups());
+        metrics.hedges_cancelled,metrics.hedge_primary_wins,metrics.hedge_backup_wins,parallel_backups(),
+        metrics.edns_ecs_stripped,metrics.edns_cookies_stripped);
     if(extra<0 || (size_t)extra>=sizeof(body)-used) {close_metric(c);return;}
     used+=(size_t)extra;
     extra=snprintf(body+used,sizeof(body)-used,
@@ -2303,6 +2344,7 @@ static void usage(FILE *stream,const char *program) {
             "  --bootstrap-address IP      Numeric IP or comma-separated list for the HTTPS upstream\n"
             "  --doh-zero-id                Use DNS ID 0 for eligible HTTPS requests (opt-in)\n"
             "  --edns-padding               Pad eligible upstream HTTPS DNS queries to 128-byte blocks\n"
+            "  --forward-ecs                Forward client EDNS Client Subnet options (stripped by default)\n"
             "  --ca-file PEM                CA bundle for upstream TLS verification\n"
             "  --upstream-http MODE          auto (default) or prefer-h3 (HTTPS with fallback)\n"
             "  --max-host-connections N     Upstream connections, 1..16 (default 8)\n"
@@ -2360,6 +2402,7 @@ static int dnsp_run(int argc,char **argv) {
         else if(!strcmp(argv[i],"-m") && i+1<argc) metrics_port=(int)parse_range(argv[++i],1,65535);
         else if(!strcmp(argv[i],"--ca-file") && i+1<argc) ca_file=argv[++i];
         else if(!strcmp(argv[i],"--edns-padding")) edns_padding=true;
+        else if(!strcmp(argv[i],"--forward-ecs")) forward_ecs=true;
         else if(!strcmp(argv[i],"--doh-zero-id")) doh_zero_id=true;
         else if((!strcmp(argv[i],"--blocklist") || !strcmp(argv[i],"--allowlist")) && i+1<argc) {
             bool allow=!strcmp(argv[i],"--allowlist");

@@ -163,7 +163,8 @@ int main(void) {
 #endif
 
     static Client client={.fd=1};
-    const unsigned char request[]={
+    /* submit() may rewrite a query in place (it removes client EDNS options). */
+    unsigned char request[]={
         0x12,0x34,1,0,0,1,0,0,0,0,0,0,0,0,1,0,1
     };
     active_count=MAX_ACTIVE;
