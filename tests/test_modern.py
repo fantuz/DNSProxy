@@ -2185,6 +2185,31 @@ class FailoverTests(unittest.TestCase):
                     self.assertEqual(Tests.metric(stats, metric), expected)
                 self.assertEqual(backup.received, [QUERY])
 
+    def test_failovers_are_counted_by_cause(self):
+        closed = unused_ports()[0]
+        reasons = ('timeout', 'connect', 'transport')
+        cases = (('timeout', 'stall'), ('connect', None), ('transport', 'partial'))
+        for reason, mode in cases:
+            with self.subTest(reason=reason), self.endpoint(address=b'\xc0\x00\x02\x02') as backup, \
+                 self.endpoint(mode or 'answer') as primary:
+                url = self.url(primary) if mode else f'http://127.0.0.1:{closed}/dns-query'
+                with self.proxy(url, self.url(backup)) as (port, metrics):
+                    self.assertTrue(self.udp(port).endswith(backup.address))
+                    stats = Tests.metrics(self, metrics)
+                    for label in reasons:
+                        self.assertEqual(Tests.metric(stats, f'dnsp_upstream_failovers_total{{reason="{label}"}}'),
+                                         int(label == reason), label)
+
+    def test_an_http_error_or_a_healthy_primary_is_not_a_failover(self):
+        for mode in ('answer', 'http503'):
+            with self.subTest(primary=mode), self.endpoint(mode) as primary, self.endpoint() as backup:
+                with self.proxy(self.url(primary), self.url(backup)) as (port, metrics):
+                    self.assertEqual(self.udp(port)[3] & 15, 0 if mode == 'answer' else 2)
+                    stats = Tests.metrics(self, metrics)
+                    for label in ('timeout', 'connect', 'transport'):
+                        self.assertEqual(Tests.metric(stats, f'dnsp_upstream_failovers_total{{reason="{label}"}}'), 0)
+                    self.assertEqual(backup.received, [])
+
     def test_timeout_leaves_one_budget_for_both_attempts(self):
         for mode in ('answer', 'stall'):
             with self.subTest(backup=mode), self.endpoint('stall') as primary, self.endpoint(mode) as backup:

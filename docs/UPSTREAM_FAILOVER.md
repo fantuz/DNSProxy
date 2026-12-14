@@ -100,6 +100,11 @@ and `dnsp_upstream_endpoint_failures_total` use the `role="primary"` and
 regardless of its DNS result code. These metrics count attempts. Use
 `dnsp_queries_satisfied_total` for complete answers sent to clients.
 
+`dnsp_upstream_failovers_total{reason="timeout"|"connect"|"transport"}` counts queries
+that moved to the backup after the primary failed, by cause. A rising `timeout` count with a
+healthy primary usually means `--failover-primary-share` or `--doh-connect-ms` is too tight
+for the first TLS handshake.
+
 The `dnsp_upstream_hedges_*` counters show launches, capacity/setup suppression,
 cancelled losers and currently active extra attempts. Wins are counted by
 `dnsp_upstream_hedge_wins_total{role="primary"|"backup"}`. A win means a validated

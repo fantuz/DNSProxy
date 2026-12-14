@@ -311,6 +311,17 @@ static const double latency_bounds[LATENCY_BUCKETS]={
     .001,.0025,.005,.01,.025,.05,.1,.25,.5,1,2.5,5,10,60
 };
 enum { RCODE_BADVERS=6, RCODE_OTHER, RCODE_BUCKETS };
+/* Why a query moved to the backup after its primary attempt failed. */
+enum { FAILOVER_REASONS=3 };
+static const char *const failover_labels[FAILOVER_REASONS]={"timeout","connect","transport"};
+static size_t failover_reason(CURLcode code) {
+    switch(code) {
+        case CURLE_OPERATION_TIMEDOUT: return 0;
+        case CURLE_COULDNT_RESOLVE_HOST:
+        case CURLE_COULDNT_CONNECT: return 1;
+        default: return 2; /* reset, empty or truncated reply, stream or QUIC error */
+    }
+}
 /* The question types the cache accepts, in the order of the per-type counters. */
 enum { CACHE_QTYPES=4 };
 static const uint16_t cache_qtype_codes[CACHE_QTYPES]={1,28,64,65};
@@ -338,6 +349,7 @@ typedef struct {
     uint64_t edns_ecs_stripped,edns_cookies_stripped;
     uint64_t client_denied[2],source_limited[2]; /* index 0: UDP, 1: TCP */
     uint64_t cache_lookups[CACHE_QTYPES][2],cache_evictions[CACHE_QTYPES]; /* [type][0 miss, 1 hit] */
+    uint64_t failovers[FAILOVER_REASONS];
 } Metrics;
 static Metrics metrics;
 static uint64_t resolver_started_ms;
@@ -1498,7 +1510,9 @@ static bool retry_on_backup(Query *q,CURLcode code,long status,long proxy_status
     q->shareable_udp=false; /* Keep the existing waiters on this query. */
     now=clock_ms();
     if(now>=q->failover_deadline_ms) return false;
-    return start_upstream(q,(long)(q->failover_deadline_ms-now));
+    if(!start_upstream(q,(long)(q->failover_deadline_ms-now))) return false;
+    metrics.failovers[failover_reason(code)]++;
+    return true;
 }
 static void record_phase(TimingPhase phase,curl_off_t usec) {
     observe_latency(&metrics.upstream_phase[phase],(double)usec/1e6);
@@ -2267,6 +2281,16 @@ static void metric_response(MetricClient *c) {
         metrics.client_denied[0],metrics.client_denied[1],metrics.source_limited[0],
         metrics.source_limited[1],allow_net_count,source_inflight_limit,
         metrics.cache_stale_served,serve_stale_ms/1000u);
+    if(extra<0 || (size_t)extra>=sizeof(body)-used) {close_metric(c);return;}
+    used+=(size_t)extra;
+    extra=snprintf(body+used,sizeof(body)-used,
+        "# HELP dnsp_upstream_failovers_total Queries retried on the backup upstream after the primary failed, by cause.\n"
+        "# TYPE dnsp_upstream_failovers_total counter\n"
+        "dnsp_upstream_failovers_total{reason=\"%s\"} %" PRIu64 "\n"
+        "dnsp_upstream_failovers_total{reason=\"%s\"} %" PRIu64 "\n"
+        "dnsp_upstream_failovers_total{reason=\"%s\"} %" PRIu64 "\n",
+        failover_labels[0],metrics.failovers[0],failover_labels[1],metrics.failovers[1],
+        failover_labels[2],metrics.failovers[2]);
     if(extra<0 || (size_t)extra>=sizeof(body)-used) {close_metric(c);return;}
     used+=(size_t)extra;
     extra=snprintf(body+used,sizeof(body)-used,

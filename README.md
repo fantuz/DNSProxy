@@ -634,6 +634,7 @@ Useful Prometheus-compatible series:
 | `dnsp_build_info` | Running daemon/libcurl version and built HTTP/2/3 capabilities |
 | `dnsp_edns_options_stripped_total{option="ecs"}`, `{option="cookie"}` | Client subnet and cookie options removed from queries before the upstream request |
 | `dnsp_upstream_hedges_started_total`, `_suppressed_total`, `_cancelled_total` | Parallel backup launches, capacity/setup suppression and cancelled losing attempts |
+| `dnsp_upstream_failovers_total{reason="timeout"}`, `{reason="connect"}`, `{reason="transport"}` | Queries retried on the backup after the primary failed: its share of the deadline ran out, it could not be resolved or connected to, or the connection broke or returned a partial or empty reply. HTTP error statuses and hedged parallel attempts are not counted here |
 | `dnsp_upstream_hedge_wins_total{role="primary"}`, `{role="backup"}` | Validated replies that win a launched race |
 | `dnsp_upstream_hedges_inflight` | Extra parallel attempts; `dnsp_queries_inflight` counts logical queries |
 | `dnsp_upstream_phase_duration_seconds_sum`, `dnsp_upstream_phase_duration_seconds_count` | Queue wait (libcurl 8.6+), new TLS handshake, and time from transfer-ready to first byte, selected by `phase` |
