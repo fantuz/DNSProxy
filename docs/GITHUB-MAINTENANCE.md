@@ -83,6 +83,24 @@ passed both arm64 Homebrew formula checks.
 [Re-running workflows and jobs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs) ·
 [Capacity issue #123](https://github.com/fantuz/DNSProxy/issues/123)
 
+## Intel desktop runtime pin
+
+Current Homebrew builds no Intel bottles for GTK 4 and PyGObject. A plain
+`brew install gtk4 pygobject3` on `macos-15-intel` would compile dozens of
+formulae and outlive the job. On Intel, the native macOS and Homebrew workflows
+therefore run [`scripts/homebrew-intel-runtime.py`](../scripts/homebrew-intel-runtime.py).
+It checks out homebrew-core at one immutable commit, requires the exact `gtk4`
+and `pygobject3` versions and Sonoma bottle checksums, forces bottle installation
+and confirms that both were poured. The formula under test is still built from
+source and tested first, and Apple Silicon still installs the current formulae.
+
+The pin freezes CI, not users: installation instructions are unchanged and it
+does not mean current Homebrew supports Intel Macs. To refresh it, choose a
+homebrew-core commit whose formulae still carry a Sonoma bottle, update the
+commit, versions and checksums in the script together, and run
+`python3 tests/test_homebrew_intel_runtime.py`. Remove the pin when Intel runners
+are no longer tested.
+
 ## Controls as the project grows
 
 | Scale | What to check | Where the maintainer acts |
