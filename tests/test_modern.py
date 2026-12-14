@@ -2776,24 +2776,31 @@ class CacheStatisticsTests(LoopbackProxyCase):
 
     def test_lookups_and_evictions_are_counted_by_question_type(self):
         # Two entries form one set, so every name competes for the same two ways.
+        # Recency has millisecond resolution, so each exchange is followed by a pause:
+        # on a fast host two steps could otherwise share a timestamp and tie.
+        def ask(port, packet):
+            reply = self.udp(port, packet)
+            time.sleep(.02)
+            return reply
+
         with self.upstream(handler=StaleDoH) as server, \
              self.proxy(server, '--cache-entries', '2') as (port, metrics):
             a, aaaa = self.named(b'alpha', 1), self.named(b'beta', 28)
             for packet in (a, aaaa):
-                self.udp(port, packet)  # two misses fill both ways
+                ask(port, packet)  # two misses fill both ways
             self.assertEqual((self.lookups(metrics, 'A', 'miss'), self.lookups(metrics, 'AAAA', 'miss')), (1, 1))
-            self.assertEqual(self.udp(port, a)[3] & 15, 0)  # a hit makes alpha the most recently used
+            self.assertEqual(ask(port, a)[3] & 15, 0)  # a hit makes alpha the most recently used
             self.assertEqual((self.lookups(metrics, 'A', 'hit'), self.lookups(metrics, 'AAAA', 'hit')), (1, 0))
             for qtype in ('A', 'AAAA', 'SVCB', 'HTTPS'):
                 self.assertEqual(self.evictions(metrics, qtype), 0)
-            self.udp(port, self.named(b'gamma', 1))  # a third name evicts the least recently used: beta
+            ask(port, self.named(b'gamma', 1))  # a third name evicts the least recently used: beta
             self.assertEqual(self.evictions(metrics, 'AAAA'), 1)
             self.assertEqual(self.evictions(metrics, 'A'), 0)
             # alpha survived, beta did not.
             before = len(server.received)
-            self.udp(port, a)
+            ask(port, a)
             self.assertEqual(len(server.received), before)
-            self.udp(port, aaaa)
+            ask(port, aaaa)
             self.assertEqual(len(server.received), before + 1)
             # Fetching beta again evicted the next least recently used entry: gamma (A).
             self.assertEqual(self.evictions(metrics, 'A'), 1)
