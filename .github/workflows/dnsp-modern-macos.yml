@@ -23,15 +23,18 @@ jobs:
   native-macos:
     name: macOS ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.timeout_minutes }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: macos-15-intel
             arch: x86_64
+            # Room to fetch the pinned homebrew-core commit before pouring bottles.
+            timeout_minutes: 45
           - runner: macos-26
             arch: arm64
+            timeout_minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,7 +72,15 @@ jobs:
         run: |
           python3 -m pip install -r ci/requirements-http2.txt
           for n in 2 3 4 5 6; do sudo ifconfig lo0 alias "127.0.0.$n" up; done
+      - name: Install the pinned Intel Homebrew desktop runtime
+        # Current Homebrew publishes no Intel bottles for GTK 4 and PyGObject, so a plain
+        # install compiles about forty formulae. Freeze the last verified bottle graph.
+        if: matrix.arch == 'x86_64'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: python3 scripts/homebrew-intel-runtime.py install --record dist/macos-gui-runtime.txt --github-env
       - name: Install optional Homebrew desktop dependencies
+        if: matrix.arch != 'x86_64'
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
         run: |
