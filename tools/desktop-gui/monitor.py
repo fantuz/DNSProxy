@@ -32,19 +32,23 @@ DEFAULTS = {
     "--upstream-http": ("auto",),
     "--max-host-connections": ("8",),
     "--tcp-max-per-source": ("32",),
+    "--max-inflight-per-source": ("96",),
     "--tcp-idle-ms": ("15000",),
     "--tcp-io-ms": ("15000",),
     "--doh-connect-ms": ("1500",),
     "--doh-timeout-ms": ("3000",),
     "--cache-entries": ("0",),
+    "--serve-stale": ("0",),
+    "--forward-ecs": (),
+    "--allow-client": (),
     "--blocklist": (),
     "--allowlist": (),
     "--block-response": ("refused",),
     "--blocklist-reload-ms": ("5000",),
     "--udp-reply-max": ("1232",),
 }
-FLAGS = {"--edns-padding", "--doh-zero-id"}
-REPEATABLE = {"-l", "--blocklist", "--allowlist"}
+FLAGS = {"--edns-padding", "--doh-zero-id", "--forward-ecs"}
+REPEATABLE = {"-l", "--blocklist", "--allowlist", "--allow-client"}
 MAX_RESPONSE = 64 * 1024
 METRIC = re.compile(r"([a-zA-Z_:][a-zA-Z0-9_:]*)(\{([^{}]*)\})?\s+(\S+)(?:\s+\d+)?")
 LABEL = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\]|\\[\\"n])*)"(?:,|$)')
@@ -84,8 +88,11 @@ class Invocation:
             "UDP and TCP listeners": True,
             "Metrics listener": bool(self.metrics_port),
             "In-memory DNS cache": self.number("--cache-entries") > 0,
+            "Serve stale answers": self.number("--serve-stale") > 0,
             "EDNS request padding": has("--edns-padding"),
             "DoH transaction ID normalization": has("--doh-zero-id"),
+            "Forward client subnet (ECS)": has("--forward-ecs"),
+            "Client allow-list": has("--allow-client"),
             "Backup upstream": has("--backup-upstream"),
             "Delayed parallel upstream": self.number("--upstream-hedge-ms") > 0,
             "Primary bootstrap address": has("--bootstrap-address"),

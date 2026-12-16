@@ -88,6 +88,12 @@ def sized_query(size):
     return edns_options(base, padding_option(size - len(base)))
 
 
+# EDNS Client Subnet (192.0.2.0/24) and a client cookie: both identify the client.
+ECS_OPTION = struct.pack('!HHHBB', 8, 7, 1, 24, 0) + bytes([192, 0, 2])
+COOKIE_OPTION = struct.pack('!HH', 10, 8) + bytes(range(1, 9))
+LOCAL_OPTION = struct.pack('!HH', 65001, 3) + b'abc'
+
+
 ALT = b'\x03alt\x07example\0'
 SOA = ALT + ALT + struct.pack('!IIIII', 1, 3600, 600, 86400, 60)
 ADDRESS = socket.inet_pton(socket.AF_INET6, '2001:db8::1')
@@ -1024,6 +1030,8 @@ class Tests(unittest.TestCase):
             proc = spawn_proxy([
                 str(BINARY), '-p', str(port), '-m', str(metrics_port),
                 '--doh-connect-ms', '5000', '--doh-timeout-ms', '12000',
+                # One source normally holds at most 96 slots; this test exercises the global limit.
+                '--max-inflight-per-source', '128',
                 '-s', f'http://127.0.0.1:{upstream.server_port}/dns-query',
             ], stdout=subprocess.DEVNULL, stderr=logfile)
             probe.settimeout(4)
@@ -1245,12 +1253,13 @@ class Tests(unittest.TestCase):
         self.assertTrue(self.udp(query())[2] & 0x80)
 
     def test_questionless_cookie_query_and_upstream_errors(self):
-        cookie = bytearray(query(edns=1232))
-        cookie[4:6] = b'\0\0'
-        cookie = edns_options(cookie[:12] + cookie[len(QUERY):],
-                              struct.pack('!HH', 10, 8) + b'12345678')
-        self.assertEqual(self.udp(cookie), make_response(cookie))
-        self.assertEqual(self.tcp(cookie), make_response(cookie))
+        plain = bytearray(query(edns=1232))
+        plain[4:6] = b'\0\0'
+        plain = bytes(plain[:12] + plain[len(QUERY):])
+        cookie = edns_options(plain, struct.pack('!HH', 10, 8) + b'12345678')
+        # The cookie is removed before forwarding, so the upstream sees (and echoes) a bare OPT.
+        self.assertEqual(self.udp(cookie), make_response(plain))
+        self.assertEqual(self.tcp(cookie), make_response(plain))
         header = cookie[:10] + b'\0\0'
         self.assertEqual(self.tcp(header), make_response(header))
         for typ in (65018, 65019):
@@ -1342,6 +1351,39 @@ class Tests(unittest.TestCase):
                 self.assertIn(f'# TYPE {name} gauge\n', after)
                 self.assertIn(f'# HELP {name} ', after)
                 self.assertEqual(self.metric(after, name), expected)
+
+    def test_every_metric_family_is_documented_and_typed_once(self):
+        """A scraper can rely on HELP and TYPE before the first sample of each family."""
+        self.udp(query())
+        families, helps, types, order = {}, {}, {}, []
+        for line in self.metrics().splitlines():
+            if line.startswith('# HELP '):
+                name = line.split()[2]
+                self.assertNotIn(name, helps, f'{name} has two HELP lines')
+                self.assertNotIn(name, order, f'HELP for {name} must precede its samples')
+                helps[name] = line
+            elif line.startswith('# TYPE '):
+                _, _, name, kind = line.split()
+                self.assertNotIn(name, types, f'{name} has two TYPE lines')
+                self.assertNotIn(name, order, f'TYPE for {name} must precede its samples')
+                self.assertIn(name, helps, f'{name} has TYPE without HELP')
+                types[name] = kind
+            elif line and not line.startswith('#'):
+                sample = line.split('{')[0].split(' ')[0]
+                family = sample
+                for suffix in ('_bucket', '_sum', '_count'):
+                    if sample.endswith(suffix) and types.get(sample[:-len(suffix)]) == 'histogram':
+                        family = sample[:-len(suffix)]
+                self.assertIn(family, types, f'{sample} has no TYPE line')
+                if not order or order[-1] != family:
+                    self.assertNotIn(family, order, f'samples of {family} are not contiguous')
+                    order.append(family)
+                families[family] = families.get(family, 0) + 1
+        self.assertEqual(sorted(helps), sorted(types))
+        self.assertEqual(sorted(families), sorted(types), 'a family has no samples')
+        for name, count in families.items():
+            if types[name] == 'counter':
+                self.assertTrue(name.endswith('_total'), f'counter {name} should end in _total')
 
     def test_upstream_phase_histograms_have_bounded_cumulative_buckets(self):
         name = 'dnsp_upstream_phase_duration_seconds'
@@ -1489,6 +1531,11 @@ class Tests(unittest.TestCase):
                 self.assertEqual(b'event=dns_exposure' in logs[0], warn)
                 if warn:
                     self.assertIn(b'action=restrict_clients_in_firewall', logs[0])
+                    self.assertIn(b'allow_clients=0', logs[0])  # no --allow-client list is active
+        logs.clear()
+        self.isolated_udp(upstream, '-l', '0.0.0.0', '--allow-client', '127.0.0.0/8', env=os.environ,
+                          log_capture=logs)
+        self.assertIn(b'allow_clients=1', logs[0])
 
     def isolated_udp(self, upstream, *args, env, packet=QUERY, log_capture=None):
         port, _ = unused_ports()
@@ -1970,6 +2017,16 @@ class Tests(unittest.TestCase):
                                                        *args, env=env, packet=packet)
                             self.assertEqual(server.received[-1], upstream)
                             self.assertEqual(answer, make_response(packet))
+                    # Identifying options are removed first, so padding sizes the real query.
+                    identified = edns_options(query(edns=1232), ECS_OPTION + option + COOKIE_OPTION)
+                    for enabled, upstream in ((False, unpadded), (True, expected)):
+                        with self.subTest(identified=True, padding=enabled):
+                            args = ['--edns-padding'] if enabled else []
+                            answer = self.isolated_udp(url, '--ca-file', cert,
+                                                       '--bootstrap-address', '127.0.0.1',
+                                                       *args, env=env, packet=identified)
+                            self.assertEqual(server.received[-1], upstream)
+                            self.assertEqual(answer, make_response(unpadded))
                 finally:
                     server.shutdown()
                     thread.join(timeout=3)
@@ -2133,6 +2190,31 @@ class FailoverTests(unittest.TestCase):
                     self.assertEqual(Tests.metric(stats, metric), expected)
                 self.assertEqual(backup.received, [QUERY])
 
+    def test_failovers_are_counted_by_cause(self):
+        closed = unused_ports()[0]
+        reasons = ('timeout', 'connect', 'transport')
+        cases = (('timeout', 'stall'), ('connect', None), ('transport', 'partial'))
+        for reason, mode in cases:
+            with self.subTest(reason=reason), self.endpoint(address=b'\xc0\x00\x02\x02') as backup, \
+                 self.endpoint(mode or 'answer') as primary:
+                url = self.url(primary) if mode else f'http://127.0.0.1:{closed}/dns-query'
+                with self.proxy(url, self.url(backup)) as (port, metrics):
+                    self.assertTrue(self.udp(port).endswith(backup.address))
+                    stats = Tests.metrics(self, metrics)
+                    for label in reasons:
+                        self.assertEqual(Tests.metric(stats, f'dnsp_upstream_failovers_total{{reason="{label}"}}'),
+                                         int(label == reason), label)
+
+    def test_an_http_error_or_a_healthy_primary_is_not_a_failover(self):
+        for mode in ('answer', 'http503'):
+            with self.subTest(primary=mode), self.endpoint(mode) as primary, self.endpoint() as backup:
+                with self.proxy(self.url(primary), self.url(backup)) as (port, metrics):
+                    self.assertEqual(self.udp(port)[3] & 15, 0 if mode == 'answer' else 2)
+                    stats = Tests.metrics(self, metrics)
+                    for label in ('timeout', 'connect', 'transport'):
+                        self.assertEqual(Tests.metric(stats, f'dnsp_upstream_failovers_total{{reason="{label}"}}'), 0)
+                    self.assertEqual(backup.received, [])
+
     def test_timeout_leaves_one_budget_for_both_attempts(self):
         for mode in ('answer', 'stall'):
             with self.subTest(backup=mode), self.endpoint('stall') as primary, self.endpoint(mode) as backup:
@@ -2182,7 +2264,10 @@ class FailoverTests(unittest.TestCase):
                 self.assertEqual(backup.received, [])
 
     def test_ineligible_queries_stay_on_primary(self):
-        cookie = edns_options(query(edns=1232), struct.pack('!HH', 10, 8) + bytes(8))
+        option = edns_options(query(edns=1232), LOCAL_OPTION)
+        # A cookie is stripped before forwarding, leaving the other option, which still keeps
+        # the query on the primary.  A cookie alone becomes eligible (EdnsPrivacyTests).
+        cookie_and_option = edns_options(query(edns=1232), COOKIE_OPTION + LOCAL_OPTION)
         # The fixture treats the synthetic MAC as opaque, as does the proxy.
         mac = bytes(16)
         tsig = (b'\x0bhmac-sha256\0' + bytes(6) + struct.pack('!HH', 300, len(mac)) + mac +
@@ -2190,17 +2275,20 @@ class FailoverTests(unittest.TestCase):
         signed = (QUERY[:10] + b'\0\1' + QUERY[12:] + b'\x03key\0' +
                   struct.pack('!HHIH', 250, 255, 0, len(tsig)) + tsig)
         cases = (
-            ('cookie', cookie), ('signed', signed), ('TKEY', query(249)), ('TSIG', query(250)),
-            ('CHAOS class', QUERY[:-2] + b'\0\3'), ('questionless', QUERY[:4] + bytes(8)),
+            ('option', option, option), ('cookie and option', cookie_and_option, option),
+            ('signed', signed, signed), ('TKEY', query(249), query(249)),
+            ('TSIG', query(250), query(250)),
+            ('CHAOS class', QUERY[:-2] + b'\0\3', QUERY[:-2] + b'\0\3'),
+            ('questionless', QUERY[:4] + bytes(8), QUERY[:4] + bytes(8)),
         )
         with self.endpoint('partial') as primary, self.endpoint() as backup:
             with self.proxy(self.url(primary), self.url(backup)) as (port, _):
-                for name, packet in cases:
+                for name, packet, _ in cases:
                     with self.subTest(query=name):
                         response = self.udp(port, packet)
                         self.assertEqual(response[:2], packet[:2])
                         self.assertEqual(response[3] & 15, 2)
-                self.assertEqual(primary.received, [packet for _, packet in cases])
+                self.assertEqual(primary.received, [forwarded for _, _, forwarded in cases])
                 self.assertEqual(backup.received, [])
 
     def test_coalesced_udp_waiters_keep_ids_on_backup(self):
@@ -2416,6 +2504,533 @@ class FailoverTests(unittest.TestCase):
                 proc = subprocess.run([str(BINARY), *args], capture_output=True, timeout=3)
                 self.assertEqual(proc.returncode, 2, proc.stderr)
                 self.assertIn(b'--backup-', proc.stderr)
+
+
+class LoopbackProxyCase(unittest.TestCase):
+    """One fake DoH upstream, one proxy and the wire helpers shared by policy tests."""
+
+    @contextmanager
+    def upstream(self, mode='answer', address=b'\xc0\x00\x02\x01', handler=FailoverDoH):
+        with FailoverHTTP(('127.0.0.1', 0), handler) as server:
+            server.mode = mode
+            server.address = address
+            server.ttl, server.failing, server.authentic = 60, False, False  # used by StaleDoH
+            server.accept_delay = 0
+            server.received = []
+            server.tunnels = []
+            server.started = threading.Event()
+            server.release = threading.Event()
+            thread = threading.Thread(target=server.serve_forever,
+                                      kwargs={'poll_interval': .02}, daemon=True)
+            thread.start()
+            try:
+                yield server
+            finally:
+                server.release.set()
+                server.shutdown()
+                thread.join(timeout=3)
+
+    @contextmanager
+    def proxy(self, server, *args, connect_ms=300, total_ms=2000):
+        port, metrics = unused_ports()
+        command = [str(BINARY), '-p', str(port), '-m', str(metrics),
+                   '-s', f'http://127.0.0.1:{server.server_port}/dns-query',
+                   '--doh-connect-ms', str(connect_ms), '--doh-timeout-ms', str(total_ms), *args]
+        with tempfile.TemporaryFile() as log, spawn_proxy(command, stderr=log) as proc:
+            try:
+                deadline = time.monotonic() + float(os.environ.get('DNSP_TEST_STARTUP_TIMEOUT', '12'))
+                while time.monotonic() < deadline and proc.poll() is None:
+                    try:
+                        with socket.create_connection(('127.0.0.1', metrics), timeout=.1):
+                            break
+                    except OSError:
+                        time.sleep(.02)
+                else:
+                    log.seek(0)
+                    self.fail(f'proxy did not start: {log.read()!r}')
+                yield port, metrics
+            finally:
+                terminate_proxy(proc)
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=3)
+                log.seek(0)
+                diagnostic = log.read(8192).decode('utf-8', errors='replace')
+                if sys.exc_info()[0] and diagnostic:
+                    print(f'{BINARY} stderr:\n{diagnostic}', file=sys.stderr, end='')
+                self.assertEqual(proc.returncode, 0, diagnostic)
+
+    @staticmethod
+    def udp(port, packet=QUERY, timeout=4):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(timeout)
+            sock.sendto(packet, ('127.0.0.1', port))
+            return sock.recv(4096)
+
+    @staticmethod
+    def tcp(port, packet=QUERY, timeout=4, source=None):
+        # With source set, connect from and to that local address (proxy bound to 0.0.0.0).
+        with socket.create_connection((source or '127.0.0.1', port), timeout=timeout,
+                                      source_address=(source, 0) if source else None) as sock:
+            sock.settimeout(timeout)
+            sock.sendall(struct.pack('!H', len(packet)) + packet)
+            size = b''
+            while len(size) < 2:
+                part = sock.recv(2 - len(size))
+                if not part:
+                    raise AssertionError('unexpected TCP EOF')
+                size += part
+            body = b''
+            while len(body) < struct.unpack('!H', size)[0]:
+                part = sock.recv(struct.unpack('!H', size)[0] - len(body))
+                if not part:
+                    raise AssertionError('unexpected TCP EOF')
+                body += part
+            return body
+
+    @staticmethod
+    def udp_from(source, port, packet=QUERY, timeout=4):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(timeout)
+            sock.bind((source, 0))
+            sock.sendto(packet, (source, port))
+            return sock.recv(4096)
+
+    def second_source(self):
+        """A second local IPv4 address that can act as a distinct client."""
+        if SECOND_ADDRESS == '127.0.0.1':
+            self.skipTest('no second local address')
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.bind((SECOND_ADDRESS, 0))
+        except OSError as error:
+            self.skipTest(f'{SECOND_ADDRESS} is not usable as a client address: {error}')
+        return SECOND_ADDRESS
+
+    def stat(self, metrics, name):
+        return Tests.metric(Tests.metrics(self, metrics), name)
+
+    def wait_stat(self, metrics, name, value, timeout=4):
+        deadline = time.monotonic() + timeout
+        while True:
+            got = self.stat(metrics, name)
+            if got == value:
+                return
+            self.assertLess(time.monotonic(), deadline, f'{name} stayed {got}, expected {value}')
+            time.sleep(.02)
+
+
+class StaleDoH(DoH):
+    """An upstream whose answers, TTL and health the test changes while the proxy runs."""
+
+    def do_POST(self):
+        data = self.rfile.read(int(self.headers['Content-Length']))
+        self.server.received.append(data)
+        if self.server.failing == 'drop':  # a transport failure, which is what triggers the backup
+            self.close_connection = True
+            return
+        if self.server.failing:
+            self.send_error(503)
+            return
+        end = question_end(data)
+        qtype = struct.unpack('!H', data[end - 4:end - 2])[0]
+        record = rr(qtype, self.server.address if qtype == 1 else bytes(range(16)), ttl=self.server.ttl)
+        flags = 0x8180 | (0x20 if self.server.authentic else 0)
+        response = data[:2] + struct.pack('!HHHHH', flags, 1, 1, 0, 0) + data[12:end] + record
+        self.send_response_only(200)
+        self.send_header('Content-Type', 'application/dns-message')
+        self.send_header('Content-Length', str(len(response)))
+        self.end_headers()
+        self.wfile.write(response)
+
+
+class ServeStaleTests(LoopbackProxyCase):
+    STALE = 'dnsp_cache_stale_answers_total'
+    NEW, OLD = b'\xc0\x00\x02\x09', b'\xc0\x00\x02\x01'
+
+    @staticmethod
+    def parts(reply):
+        """(AD flag, rcode, answer TTL, answer address) of a one-answer reply."""
+        end = question_end(reply)
+        return (bool(reply[3] & 0x20), reply[3] & 15, struct.unpack_from('!I', reply, end + 6)[0], reply[-4:])
+
+    def stale_proxy(self, server, window='2', *extra):
+        return self.proxy(server, '--cache-entries', '16', '--serve-stale', window, *extra)
+
+    def test_expired_answer_is_served_when_the_upstream_fails(self):
+        with self.upstream(handler=StaleDoH) as server, self.stale_proxy(server, '30') as (port, metrics):
+            server.ttl, server.authentic = 1, True
+            self.assertEqual(self.stat(metrics, 'dnsp_cache_stale_window_seconds'), 30)
+            first = self.udp(port)
+            self.assertEqual(self.parts(first), (True, 0, 1, self.OLD))
+            time.sleep(1.2)
+            server.failing = True
+            for send in (self.udp, self.tcp):
+                reply = send(port, QUERY)
+                self.assertEqual(reply[:2], QUERY[:2])
+                # Same answer, but a short TTL, and the upstream's AD claim is not repeated.
+                self.assertEqual(self.parts(reply), (False, 0, 30, self.OLD))
+            self.assertEqual(self.stat(metrics, self.STALE), 2)
+            self.assertEqual(len(server.received), 3)  # one fresh answer, two failed refreshes
+            # A different query ID and QNAME case are restored on a stale reply too.
+            other = bytearray(query(ident=0x4242))
+            other[13] ^= 0x20
+            reply = self.udp(port, bytes(other))
+            self.assertEqual(reply[:2], b'\x42\x42')
+            self.assertEqual(reply[12:12 + len(other) - 16], bytes(other)[12:len(other) - 4])
+
+    def test_stale_window_is_bounded(self):
+        with self.upstream(handler=StaleDoH) as server, self.stale_proxy(server, '1') as (port, metrics):
+            server.ttl = 1
+            self.udp(port)
+            time.sleep(1.2)  # expired, inside the one second window
+            server.failing = True
+            self.assertEqual(self.parts(self.udp(port))[1:3], (0, 30))
+            time.sleep(1.0)  # past ttl + window
+            self.assertEqual(self.udp(port)[3] & 15, 2)
+            self.assertEqual(self.stat(metrics, self.STALE), 1)
+
+    def test_recovery_replaces_the_stale_entry(self):
+        with self.upstream(handler=StaleDoH) as server, self.stale_proxy(server) as (port, metrics):
+            server.ttl = 1
+            self.udp(port)
+            time.sleep(1.2)
+            server.failing = True
+            self.assertEqual(self.parts(self.udp(port))[2:], (30, self.OLD))
+            server.failing, server.ttl, server.address = False, 60, self.NEW
+            fresh = self.parts(self.udp(port))
+            self.assertEqual((fresh[1], fresh[3]), (0, self.NEW))
+            self.assertGreater(fresh[2], 30)  # the real TTL again, not the stale one
+            before = len(server.received)
+            self.assertEqual(self.parts(self.udp(port))[3], self.NEW)  # now an ordinary cache hit
+            self.assertEqual(len(server.received), before)
+            self.assertEqual(self.stat(metrics, self.STALE), 1)
+
+    def test_a_healthy_upstream_is_asked_before_any_stale_answer(self):
+        with self.upstream(handler=StaleDoH) as server, self.stale_proxy(server) as (port, metrics):
+            server.ttl = 1
+            self.udp(port)
+            time.sleep(1.2)
+            server.address = self.NEW
+            self.assertEqual(self.parts(self.udp(port))[3], self.NEW)
+            self.assertEqual(len(server.received), 2)
+            self.assertEqual(self.stat(metrics, self.STALE), 0)
+
+    def test_the_backup_upstream_is_tried_before_a_stale_answer(self):
+        with self.upstream(handler=StaleDoH) as primary, self.upstream(handler=StaleDoH) as backup:
+            url = f'http://127.0.0.1:{backup.server_port}/dns-query'
+            with self.stale_proxy(primary, '30', '--backup-upstream', url) as (port, metrics):
+                primary.ttl = 1
+                self.udp(port)
+                time.sleep(1.2)
+                primary.failing = 'drop'
+                backup.address = self.NEW  # a healthy backup wins over the stale entry
+                self.assertEqual(self.parts(self.udp(port))[2:], (60, self.NEW))
+                self.assertEqual(self.stat(metrics, self.STALE), 0)
+                backup.failing = 'drop'  # with both down the stale entry is the last resort
+                self.assertEqual(self.parts(self.udp(port))[2:], (30, self.OLD))
+                self.assertEqual(self.stat(metrics, self.STALE), 1)
+                self.assertGreaterEqual(len(backup.received), 2)  # a dropped reused connection may be retried once
+
+    def test_without_serve_stale_an_expired_answer_is_never_used(self):
+        with self.upstream(handler=StaleDoH) as server, \
+             self.proxy(server, '--cache-entries', '16') as (port, metrics):
+            server.ttl = 1
+            self.udp(port)
+            time.sleep(1.2)
+            server.failing = True
+            self.assertEqual(self.udp(port)[3] & 15, 2)
+            self.assertEqual(self.stat(metrics, 'dnsp_cache_stale_window_seconds'), 0)
+            self.assertEqual(self.stat(metrics, self.STALE), 0)
+
+    def test_a_name_that_was_never_cached_still_fails(self):
+        with self.upstream(handler=StaleDoH) as server, self.stale_proxy(server) as (port, metrics):
+            server.failing = True
+            self.assertEqual(self.udp(port)[3] & 15, 2)
+            self.assertEqual(self.stat(metrics, self.STALE), 0)
+
+    def test_options_are_validated(self):
+        for arguments, message in ((('--serve-stale', '5'), b'--serve-stale requires --cache-entries'),
+                                   (('--serve-stale', '-1', '--cache-entries', '8'), b'invalid --serve-stale'),
+                                   (('--serve-stale', '259201', '--cache-entries', '8'), b'invalid --serve-stale'),
+                                   (('--serve-stale', 'x', '--cache-entries', '8'), b'invalid --serve-stale')):
+            with self.subTest(arguments=arguments):
+                result = subprocess.run([str(BINARY), *arguments], capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(message, result.stderr)
+
+
+class CacheStatisticsTests(LoopbackProxyCase):
+    @staticmethod
+    def named(label, qtype=1, ident=0x1234):
+        return (struct.pack('!HHHHHH', ident, 0x0100, 1, 0, 0, 0) + bytes([len(label)]) + label + b'\0' +
+                struct.pack('!HH', qtype, 1))
+
+    def lookups(self, metrics, qtype, result):
+        return self.stat(metrics, f'dnsp_cache_lookups_total{{qtype="{qtype}",result="{result}"}}')
+
+    def evictions(self, metrics, qtype):
+        return self.stat(metrics, f'dnsp_cache_evictions_total{{qtype="{qtype}"}}')
+
+    def test_lookups_and_evictions_are_counted_by_question_type(self):
+        # Two entries form one set, so every name competes for the same two ways.
+        # Recency has millisecond resolution, so each exchange is followed by a pause:
+        # on a fast host two steps could otherwise share a timestamp and tie.
+        def ask(port, packet):
+            reply = self.udp(port, packet)
+            time.sleep(.02)
+            return reply
+
+        with self.upstream(handler=StaleDoH) as server, \
+             self.proxy(server, '--cache-entries', '2') as (port, metrics):
+            a, aaaa = self.named(b'alpha', 1), self.named(b'beta', 28)
+            for packet in (a, aaaa):
+                ask(port, packet)  # two misses fill both ways
+            self.assertEqual((self.lookups(metrics, 'A', 'miss'), self.lookups(metrics, 'AAAA', 'miss')), (1, 1))
+            self.assertEqual(ask(port, a)[3] & 15, 0)  # a hit makes alpha the most recently used
+            self.assertEqual((self.lookups(metrics, 'A', 'hit'), self.lookups(metrics, 'AAAA', 'hit')), (1, 0))
+            for qtype in ('A', 'AAAA', 'SVCB', 'HTTPS'):
+                self.assertEqual(self.evictions(metrics, qtype), 0)
+            ask(port, self.named(b'gamma', 1))  # a third name evicts the least recently used: beta
+            self.assertEqual(self.evictions(metrics, 'AAAA'), 1)
+            self.assertEqual(self.evictions(metrics, 'A'), 0)
+            # alpha survived, beta did not.
+            before = len(server.received)
+            ask(port, a)
+            self.assertEqual(len(server.received), before)
+            ask(port, aaaa)
+            self.assertEqual(len(server.received), before + 1)
+            # Fetching beta again evicted the next least recently used entry: gamma (A).
+            self.assertEqual(self.evictions(metrics, 'A'), 1)
+            self.assertEqual((self.lookups(metrics, 'A', 'hit'), self.lookups(metrics, 'A', 'miss')), (2, 2))
+            self.assertEqual((self.lookups(metrics, 'AAAA', 'hit'), self.lookups(metrics, 'AAAA', 'miss')), (0, 2))
+            # The unlabelled totals still add up.
+            self.assertEqual(self.stat(metrics, 'dnsp_cache_hits_total'), 2)
+            self.assertEqual(self.stat(metrics, 'dnsp_cache_misses_total'), 4)
+
+    def test_refreshing_or_reusing_an_expired_slot_is_not_an_eviction(self):
+        # With --serve-stale an expired entry can still be served, so replacing one is a real
+        # eviction, but refreshing the same question in place never is.
+        for stale, expected in ((None, 0), ('30', 1)):
+            arguments = ['--cache-entries', '2'] + (['--serve-stale', stale] if stale else [])
+            with self.subTest(serve_stale=stale), self.upstream(handler=StaleDoH) as server, \
+                 self.proxy(server, *arguments) as (port, metrics):
+                server.ttl = 1
+                packet = self.named(b'alpha')
+                self.udp(port, packet)
+                time.sleep(1.2)
+                self.udp(port, packet)  # same question refreshed in place
+                self.udp(port, self.named(b'beta'))
+                time.sleep(1.2)
+                self.udp(port, self.named(b'gamma'))  # both ways expired
+                total = sum(self.evictions(metrics, qtype) for qtype in ('A', 'AAAA', 'SVCB', 'HTTPS'))
+                self.assertEqual(total, expected)
+
+    def test_every_cacheable_type_has_its_own_series(self):
+        with self.upstream(handler=StaleDoH) as server, self.proxy(server) as (port, metrics):
+            for qtype in ('A', 'AAAA', 'SVCB', 'HTTPS'):
+                for result in ('hit', 'miss'):
+                    self.assertEqual(self.lookups(metrics, qtype, result), 0)
+                self.assertEqual(self.evictions(metrics, qtype), 0)
+
+
+class ClientAccessTests(LoopbackProxyCase):
+    DENIED = 'dnsp_client_denied_total{transport="%s"}'
+    LIMITED = 'dnsp_queries_source_limited_total{transport="%s"}'
+
+    def test_allow_client_serves_only_listed_networks(self):
+        other = self.second_source()
+        for spec in (f'{other}/32', other):
+            with self.subTest(allow=spec), self.upstream() as server, \
+                 self.proxy(server, '-l', '0.0.0.0', '--allow-client', spec) as (port, metrics):
+                self.assertEqual(self.stat(metrics, 'dnsp_client_acl_networks'), 1)
+                reply = self.udp_from(other, port)
+                self.assertEqual((reply[:2], reply[3] & 15), (QUERY[:2], 0))
+                self.assertEqual(self.tcp(port, source=other)[:2], QUERY[:2])
+                # Datagrams from other sources are dropped without a reply, TCP is closed.
+                with self.assertRaises(socket.timeout):
+                    self.udp_from('127.0.0.1', port, timeout=.6)
+                with self.assertRaises((AssertionError, ConnectionError)):
+                    self.tcp(port, source='127.0.0.1')
+                self.wait_stat(metrics, self.DENIED % 'udp', 1)
+                self.wait_stat(metrics, self.DENIED % 'tcp', 1)
+                self.assertEqual(server.received, [QUERY, QUERY])  # denied traffic never reaches the upstream
+
+    def test_allow_client_matches_prefixes_bit_by_bit_and_any_listed_network(self):
+        other = self.second_source()
+        base = int(ipaddress.IPv4Address(other)) & ~1
+        neighbour = str(ipaddress.ip_network((base ^ 2, 31)))
+        cases = (
+            # Host bits in the argument are cleared before matching.
+            ((f'{other}/31',), True),
+            ((f'{ipaddress.IPv4Address(base | 1)}/31',), True),
+            ((neighbour,), False),
+            ((neighbour, '10.255.255.255/32', f'{other}/32'), True),
+            (('0.0.0.0/0',), True),
+            (('0.0.0.0/32',), False),
+            # IPv6 networks never match an IPv4 client.
+            (('::1/128', '2001:db8::/32', '::/0'), False),
+        )
+        for allow, served in cases:
+            arguments = [item for network in allow for item in ('--allow-client', network)]
+            with self.subTest(allow=allow), self.upstream() as server, \
+                 self.proxy(server, '-l', '0.0.0.0', *arguments) as (port, metrics):
+                if served:
+                    self.assertEqual(self.udp_from(other, port)[:2], QUERY[:2])
+                else:
+                    with self.assertRaises(socket.timeout):
+                        self.udp_from(other, port, timeout=.6)
+                    self.wait_stat(metrics, self.DENIED % 'udp', 1)
+                    self.assertEqual(server.received, [])
+
+    def test_without_allow_client_every_source_is_served(self):
+        other = self.second_source()
+        with self.upstream() as server, self.proxy(server, '-l', '0.0.0.0') as (port, metrics):
+            self.assertEqual(self.stat(metrics, 'dnsp_client_acl_networks'), 0)
+            for source in ('127.0.0.1', other):
+                self.assertEqual(self.udp_from(source, port)[:2], QUERY[:2])
+                self.assertEqual(self.tcp(port, source=source)[:2], QUERY[:2])
+            self.assertEqual(self.stat(metrics, self.DENIED % 'udp'), 0)
+            self.assertEqual(self.stat(metrics, self.DENIED % 'tcp'), 0)
+
+    def test_invalid_client_network_options_are_rejected(self):
+        values = ('', 'localhost', '10.0.0.0/33', '::1/129', '10.0.0.1/', '10.0.0.1/-1', '10.0.0.1/8x',
+                  '10.0.0.1/0008', '/8', 'fe80::1%lo', '10.0.0.256', '1.2.3', '::1::2')
+        for value in values:
+            with self.subTest(value=value):
+                result = subprocess.run([str(BINARY), '--allow-client', value],
+                                        capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(b'invalid --allow-client', result.stderr)
+        crowded = [item for i in range(65) for item in ('--allow-client', f'10.0.{i}.0/24')]
+        result = subprocess.run([str(BINARY), *crowded], capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(b'too many --allow-client', result.stderr)
+        for value in ('0', '129', 'x'):
+            with self.subTest(inflight=value):
+                result = subprocess.run([str(BINARY), '--max-inflight-per-source', value],
+                                        capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(b'invalid --max-inflight-per-source', result.stderr)
+
+    def test_one_source_cannot_hold_more_than_its_share_of_request_slots(self):
+        other = self.second_source()
+
+        def packet(i):
+            return query(65100 + i, edns=1232, ident=100 + i)  # distinct, never coalesced or cached
+        with self.upstream('wait_answer') as server, \
+             self.proxy(server, '-l', '0.0.0.0', '--max-inflight-per-source', '2',
+                        connect_ms=1500, total_ms=10000) as (port, metrics), \
+             socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as held, \
+             socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as spare:
+            self.assertEqual(self.stat(metrics, 'dnsp_queries_per_source_capacity'), 2)
+            held.settimeout(5)
+            spare.settimeout(5)
+            held.bind(('127.0.0.1', 0))
+            spare.bind((other, 0))
+            for i in range(2):
+                held.sendto(packet(i), ('127.0.0.1', port))
+            self.wait_stat(metrics, 'dnsp_queries_inflight', 2)
+            # Every further query from the same address is refused at once, whatever its port or transport.
+            limited = self.udp_from('127.0.0.1', port, packet(2))
+            self.assertEqual((limited[:2], limited[3] & 15), (packet(2)[:2], 2))
+            limited = self.tcp(port, packet(3))
+            self.assertEqual((limited[:2], limited[3] & 15), (packet(3)[:2], 2))
+            self.wait_stat(metrics, self.LIMITED % 'udp', 1)
+            self.wait_stat(metrics, self.LIMITED % 'tcp', 1)
+            self.assertEqual(self.stat(metrics, 'dnsp_overload_total'), 0)  # not the global capacity
+            self.assertEqual(len(server.received), 2)
+            # Another source is unaffected and its slot is accounted separately.
+            spare.sendto(packet(4), (other, port))
+            self.wait_stat(metrics, 'dnsp_queries_inflight', 3)
+            server.release.set()
+            for sock, expected in ((held, {100, 101}), (spare, {104})):
+                got = set()
+                for _ in expected:
+                    reply = sock.recv(4096)
+                    self.assertEqual(reply[3] & 15, 0)
+                    got.add(struct.unpack_from('!H', reply)[0])
+                self.assertEqual(got, expected)
+            # Completed queries release their slots.
+            again = self.udp_from('127.0.0.1', port, packet(5))
+            self.assertEqual((again[:2], again[3] & 15), (packet(5)[:2], 0))
+            self.assertEqual(self.stat(metrics, self.LIMITED % 'udp'), 1)
+
+    def test_default_source_share_leaves_room_for_other_sources(self):
+        with self.upstream() as server, self.proxy(server) as (port, metrics):
+            self.assertEqual(self.stat(metrics, 'dnsp_queries_per_source_capacity'), 96)
+            self.assertEqual(self.stat(metrics, 'dnsp_queries_capacity'), 128)
+
+
+class EdnsPrivacyTests(LoopbackProxyCase):
+    ECS = 'dnsp_edns_options_stripped_total{option="ecs"}'
+    COOKIE = 'dnsp_edns_options_stripped_total{option="cookie"}'
+
+    def test_ecs_and_cookies_are_removed_over_udp_and_tcp(self):
+        sent = edns_options(query(edns=4096), ECS_OPTION + LOCAL_OPTION + COOKIE_OPTION)
+        kept = edns_options(query(edns=4096), LOCAL_OPTION)
+        with self.upstream() as server, self.proxy(server) as (port, metrics):
+            for reply in (self.udp(port, sent), self.tcp(port, sent)):
+                self.assertEqual(reply[:2], sent[:2])
+                self.assertIn(LOCAL_OPTION, reply)
+                self.assertNotIn(ECS_OPTION, reply)
+                self.assertNotIn(COOKIE_OPTION, reply)
+            self.assertEqual(server.received, [kept, kept])
+            self.assertEqual(self.stat(metrics, self.ECS), 2)
+            self.assertEqual(self.stat(metrics, self.COOKIE), 2)
+
+    def test_other_options_and_clean_queries_are_forwarded_byte_for_byte(self):
+        for name, packet in (('no EDNS', QUERY), ('empty OPT', query(edns=1232)),
+                             ('other option', edns_options(query(edns=4096), LOCAL_OPTION))):
+            with self.subTest(name), self.upstream() as server, self.proxy(server) as (port, metrics):
+                self.udp(port, packet)
+                self.assertEqual(server.received, [packet])
+                self.assertEqual(self.stat(metrics, self.ECS), 0)
+                self.assertEqual(self.stat(metrics, self.COOKIE), 0)
+
+    def test_a_query_that_only_carried_ecs_is_cacheable_once_stripped(self):
+        other_subnet = struct.pack('!HHHBB', 8, 7, 1, 24, 0) + bytes([198, 51, 100])
+        first = edns_options(query(edns=1232), ECS_OPTION)
+        second = edns_options(query(edns=4096, ident=0x4321), other_subnet + COOKIE_OPTION)
+        with self.upstream() as server, self.proxy(server, '--cache-entries', '16') as (port, metrics):
+            self.assertEqual(self.udp(port, first)[:2], first[:2])
+            reply = self.udp(port, second)
+            self.assertEqual(reply[:2], second[:2])
+            self.assertEqual(len(server.received), 1)
+            self.assertEqual(self.stat(metrics, 'dnsp_cache_hits_total'), 1)
+
+    def test_forward_ecs_keeps_the_subnet_but_never_the_cookie(self):
+        sent = edns_options(query(edns=4096), ECS_OPTION + COOKIE_OPTION)
+        kept = edns_options(query(edns=4096), ECS_OPTION)
+        with self.upstream() as server, \
+                self.proxy(server, '--forward-ecs', '--cache-entries', '16') as (port, metrics):
+            self.udp(port, sent)
+            self.udp(port, sent)
+            self.assertEqual(server.received, [kept, kept])  # A subnet-specific query is not cached.
+            self.assertEqual(self.stat(metrics, self.ECS), 0)
+            self.assertEqual(self.stat(metrics, self.COOKIE), 2)
+
+    def test_a_query_with_records_after_the_opt_is_not_rewritten(self):
+        base = edns_options(query(edns=4096), ECS_OPTION + COOKIE_OPTION)
+        trailing = rr(1, b'\xc0\x00\x02\x09', owner=b'\x01x\0', ttl=0)
+        sent = base[:10] + b'\0\2' + base[12:] + trailing
+        with self.upstream() as server, self.proxy(server) as (port, metrics):
+            self.assertEqual(self.udp(port, sent)[:2], sent[:2])
+            self.assertEqual(server.received, [sent])
+            self.assertEqual(self.stat(metrics, self.ECS), 0)
+            self.assertEqual(self.stat(metrics, self.COOKIE), 0)
+
+    def test_stripped_queries_become_eligible_for_failover(self):
+        sent = edns_options(query(edns=4096), COOKIE_OPTION)
+        with self.upstream('stall') as primary, self.upstream(address=b'\xc0\x00\x02\x02') as backup:
+            with self.proxy(primary, '--backup-upstream',
+                            f'http://127.0.0.1:{backup.server_port}/dns-query',
+                            connect_ms=200, total_ms=1600) as (port, metrics):
+                self.assertIn(backup.address, self.udp(port, sent, timeout=6))
+                # The cookie made the query ineligible before; without it the backup can serve it.
+                self.assertEqual(backup.received, [query(edns=4096)])
 
 
 if __name__ == '__main__':

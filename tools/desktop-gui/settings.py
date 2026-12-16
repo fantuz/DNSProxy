@@ -24,6 +24,22 @@ GROUPS = (
         (("metrics", "Enable loopback traffic metrics"),),
     ),
     (
+        "Client access",
+        (
+            (
+                "allow_clients",
+                "Allowed client networks (empty serves every source)",
+                "lines",
+            ),
+            (
+                "max_inflight_per_source",
+                "Request slots per source (1–128)",
+                "text",
+            ),
+        ),
+        (),
+    ),
+    (
         "DoH upstreams",
         (
             ("upstream", "Primary HTTPS URL", "url"),
@@ -39,6 +55,7 @@ GROUPS = (
             ("hedge", "Delay and race backup requests"),
             ("http3", "Prefer HTTP/3 with fallback"),
             ("padding", "Pad EDNS requests"),
+            ("forward_ecs", "Forward client subnet (ECS) to the upstream"),
             ("zero_doh_id", "Use transaction ID 0 for eligible DoH requests"),
         ),
     ),
@@ -46,6 +63,7 @@ GROUPS = (
         "Cache and filtering",
         (
             ("cache_entries", "Cache entries", "text"),
+            ("serve_stale_seconds", "Stale answer window (1–259200 s)", "text"),
             ("blocklist", "Blocklist files (one per line)", "files"),
             ("allowlist", "Allowlist files (one per line)", "files"),
             (
@@ -55,7 +73,11 @@ GROUPS = (
             ),
             ("blocklist_reload_ms", "File check interval (ms; 0 disables)", "text"),
         ),
-        (("cache", "Enable DNS cache"), ("filtering", "Enable domain filtering")),
+        (
+            ("cache", "Enable DNS cache"),
+            ("serve_stale", "Answer from expired cache entries when upstreams fail"),
+            ("filtering", "Enable domain filtering"),
+        ),
     ),
     (
         "Connection limits and deadlines",
@@ -202,6 +224,10 @@ def create_settings_window(parent, config, on_apply, Gtk):
                     if kind == "url":
                         entry.set_tooltip_text(
                             "Saved credentials, query parameters and fragments are hidden. Leaving this field unchanged retains the original full URL; editing it replaces that URL."
+                        )
+                    if key == "allow_clients":
+                        entry.set_tooltip_text(
+                            "One numeric ADDRESS or ADDRESS/PREFIX per line (up to 64). When set, loopback is not implied: add 127.0.0.0/8 and ::1 to keep local clients."
                         )
                     if key == "failover_primary_share":
                         entry.set_tooltip_text(
