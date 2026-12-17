@@ -111,7 +111,9 @@ measures DNSProxy 4.11.1, AdGuard dnsproxy v0.86.0 and dnscrypt-proxy 2.1.21
 with 1, 8 and 32 concurrent UDP clients. It includes throughput, tail latency,
 CPU and resident memory, raw measurements and a command to repeat the test.
 At 32 clients, median throughput was 2,752, 3,049 and 2,772 queries/s
-respectively. DNSProxy used 10.9 MiB resident memory at that load.
+respectively. DNSProxy used 10.9 MiB resident memory at that load. This run dates from
+2026-11-27; later DNSProxy releases (4.12.0 onward) and AdGuard dnsproxy v0.87.x have not
+been re-measured, so treat the figures as a snapshot of the versions named above.
 
 With one uncached query outstanding, DNSProxy had the highest median throughput
 (520 queries/s) and a p95 of 2.39 ms. A single PC can issue several lookups at
@@ -639,7 +641,7 @@ Useful Prometheus-compatible series:
 | `dnsp_upstream_failovers_total{reason="timeout"}`, `{reason="connect"}`, `{reason="transport"}` | Queries retried on the backup after the primary failed: its share of the deadline ran out, it could not be resolved or connected to, or the connection broke or returned a partial or empty reply. HTTP error statuses and hedged parallel attempts are not counted here |
 | `dnsp_upstream_hedge_wins_total{role="primary"}`, `{role="backup"}` | Validated replies that win a launched race |
 | `dnsp_upstream_hedges_inflight` | Extra parallel attempts; `dnsp_queries_inflight` counts logical queries |
-| `dnsp_upstream_phase_duration_seconds_sum`, `dnsp_upstream_phase_duration_seconds_count` | Queue wait (libcurl 8.6+), new TLS handshake, and time from transfer-ready to first byte, selected by `phase` |
+| `dnsp_upstream_phase_duration_seconds_bucket`, `_sum`, `_count` | Latency histogram of queue wait (libcurl 8.6+), new TLS handshake, and time from transfer-ready to first byte, selected by `phase` |
 | `dnsp_curl_socket_callbacks_total`, `dnsp_curl_timer_callbacks_total` | Event-loop activity |
 
 Metrics reset when the process restarts. They do not expose query names or
