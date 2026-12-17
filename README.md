@@ -111,7 +111,9 @@ measures DNSProxy 4.11.1, AdGuard dnsproxy v0.86.0 and dnscrypt-proxy 2.1.21
 with 1, 8 and 32 concurrent UDP clients. It includes throughput, tail latency,
 CPU and resident memory, raw measurements and a command to repeat the test.
 At 32 clients, median throughput was 2,752, 3,049 and 2,772 queries/s
-respectively. DNSProxy used 10.9 MiB resident memory at that load.
+respectively. DNSProxy used 10.9 MiB resident memory at that load. This run dates from
+2026-11-27; later DNSProxy releases (4.12.0 onward) and AdGuard dnsproxy v0.87.x have not
+been re-measured, so treat the figures as a snapshot of the versions named above.
 
 With one uncached query outstanding, DNSProxy had the highest median throughput
 (520 queries/s) and a p95 of 2.39 ms. A single PC can issue several lookups at
@@ -279,15 +281,19 @@ Run `./dnsp-modern --help` for the options available in your build.
 | `--bootstrap-address IP[,IP…]` | Up to eight IPv4 or unbracketed IPv6 addresses for an HTTPS upstream hostname | Resolve the hostname normally |
 | `--doh-zero-id` | Use transaction ID 0 for eligible upstream HTTPS queries and restore the client ID locally | Disabled |
 | `--edns-padding` | Pad eligible upstream HTTPS DNS queries to a multiple of 128 bytes | Disabled |
+| `--forward-ecs` | Keep client EDNS Client Subnet options in upstream queries; DNS Cookies are always removed | ECS and cookies removed |
 | `--ca-file PEM` | CA certificate bundle for upstream TLS verification | libcurl's default CA bundle |
 | `--upstream-http MODE` | `auto` for HTTP/2 with HTTP/1.1 fallback, or `prefer-h3` for HTTP/3 with TCP fallback | `auto` |
 | `--max-host-connections N` | Maximum upstream connections per host, 1–16 | `8` |
+| `--allow-client CIDR` | Serve only clients in this network; repeat up to 64 times. `ADDRESS` alone means one host. Loopback is not implicitly included | all clients |
+| `--max-inflight-per-source N` | Request slots one IPv4 address or IPv6 /64 may hold at once, 1–128 | `96` |
 | `--tcp-max-per-source N` | Maximum concurrent DNS/TCP connections per IPv4 address or IPv6 /64, 1–128 | `32` |
 | `--tcp-idle-ms MS` | How long a TCP session can wait idle for its next query, 100–600000 ms | `15000` |
 | `--tcp-io-ms MS` | Separate deadlines to read a TCP request frame and write a response frame, 100–600000 ms | `15000` |
 | `--doh-connect-ms MS` | Deadline for the upstream connection phase, 100–60000 ms | `1500` |
 | `--doh-timeout-ms MS` | Total deadline for an upstream request, 100–60000 ms | `3000` |
 | `--cache-entries N` | In-memory DNS answer cache slots, 0–1024 | `0` (disabled) |
+| `--serve-stale SECONDS` | Serve an expired cache entry for up to this long after expiry, but only when the upstream fails, 0–259200; requires `--cache-entries` | `0` (never) |
 | `--blocklist FILE` / `--allowlist FILE` | Repeatable domain/hosts policy files; allow rules override denies for the same name | Filtering disabled |
 | `--block-response MODE` | `refused`, `nxdomain`, `nodata` or `null` | `refused` |
 | `--blocklist-reload-ms MS` | Background file checks, 100–86400000 ms; 0 disables automatic checks | `5000` |
@@ -373,10 +379,29 @@ message limit pass through as sent. The proxy removes response padding from an
 unsigned final EDNS(0) OPT when it added the request padding itself.
 [RFC 8467](https://www.rfc-editor.org/rfc/rfc8467.html#section-4.1)
 
-Padding does not anonymize a query. In particular, it does not strip client
-subnet (ECS) or DNS Cookies. Don't deliberately send these options to an
-upstream you don't trust. DNSProxy does not replay option-bearing DNS requests
-to a backup; its default padding setting remains off.
+Padding does not anonymize a query, and its default setting remains off.
+
+### Client subnet and cookies
+
+An EDNS Client Subnet option ([RFC 7871](https://www.rfc-editor.org/rfc/rfc7871.html))
+tells the upstream operator which network the client is on, and a DNS Cookie
+([RFC 7873](https://www.rfc-editor.org/rfc/rfc7873.html)) is a stable identifier that
+repeats across queries. A DoH upstream is authenticated by TLS, so neither helps
+resolution. By default the proxy removes both from every unsigned query whose final
+record is an EDNS(0) OPT, before the cache, coalescing, failover and padding rules
+see it, and counts them in `dnsp_edns_options_stripped_total`. Other options pass
+through unchanged.
+
+Use `--forward-ecs` to keep client subnet options, for example when a trusted
+upstream should choose a nearby CDN node for your clients. Cookies are still removed.
+A query that keeps an ECS option is not cached, because its answer can depend on the
+subnet. A query with a signature (TSIG or SIG(0)) or with records after the OPT is
+forwarded as sent, since rewriting it would break the signature or the layout the
+parser verified.
+
+Because the options are gone, a query that carried only a cookie or a subnet option
+is cached and replayed to a backup like any plain query. DNSProxy still does not
+replay a query that carries any other option to a backup.
 
 The optional HTTPS-only `--doh-zero-id` follows the
 [RFC 8484 transaction ID recommendation](https://www.rfc-editor.org/rfc/rfc8484.html#section-4.1)
@@ -442,6 +467,35 @@ implied by the HTTP `Date` and the HTTP `Age` plus upstream transfer time.
 This applies from the first reply, even with the answer cache disabled.
 TTL adjustments use whole elapsed seconds and preserve EDNS OPT fields.
 
+### Client access and fairness
+
+By default the proxy answers every client that can reach a listener. To limit
+that, repeat `--allow-client` once per network, for example
+`--allow-client 192.168.1.0/24 --allow-client 2001:db8:10::/48 --allow-client 127.0.0.1`.
+Once any network is listed, everything else is refused: UDP datagrams are dropped
+without a reply, so an exposed instance does not confirm itself to scanners or
+answer spoofed sources, and TCP connections are closed right after `accept`.
+Loopback is not added implicitly, so list `127.0.0.0/8` and `::1` if local tools
+or a container health check query the proxy. IPv4 and IPv6 networks are matched
+independently, bits after the prefix in an argument are ignored, and an
+IPv4-mapped IPv6 peer is judged as IPv4. The list applies to the DNS listeners,
+not to the loopback-only metrics port. The startup warning for a listener beyond
+loopback (`event=dns_exposure`) now includes `allow_clients=N`, the number of listed
+networks. `dnsp_client_denied_total{transport}`
+counts refusals and `dnsp_client_acl_networks` shows how many networks are active.
+
+Independently of the list, one IPv4 address or IPv6 /64 may hold at most 96 of the
+128 shared request slots (`--max-inflight-per-source`; parallel backup attempts
+count), so a noisy or looping client cannot starve the others. Cache hits,
+blocked names and coalesced UDP queries use no slot. Past its share, a query is
+answered `SERVFAIL` at once and counted in
+`dnsp_queries_source_limited_total{transport}`; a completely full pool is still
+reported as `dnsp_overload_total`. Raise the limit for many clients behind one NAT
+address, or set it to 128 to disable the per-source share.
+
+There is no per-client response-rate limiting. Keep the proxy on loopback or a
+trusted network and use `--allow-client` or your firewall for anything wider.
+
 ## Optional domain filtering
 
 Optional domain/hosts blocklists and allowlists are available with `--blocklist`
@@ -484,15 +538,28 @@ Zero-TTL answers and HTTP responses with reuse restrictions such as `no-store`,
 proxy always sends the same upstream `Accept` value. Other `Vary` values skip
 storage. The cache accepts numeric
 `max-age` and `s-maxage` and conservatively skips unfamiliar cache directives.
-Expired entries are never served, even during upstream failure.
+Expired entries are not served unless `--serve-stale` is set.
 [RFC 8484 cache interaction](https://www.rfc-editor.org/rfc/rfc8484.html#section-5.1)
+
+With `--serve-stale SECONDS` an expired entry stays usable for that long after
+it expires ([RFC 8767](https://www.rfc-editor.org/rfc/rfc8767)). It is used only
+when the upstream could not provide an answer: the proxy still asks the upstream
+first, then the backup if one is configured, and answers from the expired entry
+only if every attempt failed. The stale answer carries a TTL of 30 seconds so
+resolvers ask again soon, never has the AD flag, and is counted in
+`dnsp_cache_stale_answers_total`. Once the upstream recovers, the next query
+fetches and stores a fresh answer. An expired entry is kept in preference to
+older ones until its window ends. There is no background refresh or prefetch,
+and a stale answer is subject to the same size limit as a cache hit.
 
 Storage is allocated once, with at most 4 KiB of reply data per slot plus
 metadata. Slots are grouped in pairs (2-way set-associative): a new entry
-replaces an expired or empty slot in its pair, otherwise the least recently
-used one. Restarting
-the process clears the cache. Hit and miss counts are also in the `SIGUSR1`
-status report. Misses count eligible queries that did not get a cached reply.
+replaces an empty slot or one past its retention (expiry, or the end of the
+`--serve-stale` window) in its pair, otherwise the least recently used one. Restarting
+the process clears the cache. `dnsp_cache_lookups_total` and
+`dnsp_cache_evictions_total` break hits, misses and evictions down by question
+type; a steady eviction rate means `--cache-entries` is too small for the working
+set. Hit and miss totals are also in the `SIGUSR1` status report. Misses count eligible queries that did not get a cached reply.
 
 ## Metrics and observability
 
@@ -552,6 +619,12 @@ Useful Prometheus-compatible series:
 | `dnsp_queries_satisfied_total` | Complete `NOERROR` and `NXDOMAIN` replies written to client sockets |
 | `dnsp_queries_inflight` | Active upstream requests |
 | `dnsp_tcp_connections_rejected_total{reason="source_limit"}` / `{reason="capacity"}` | DNS/TCP connections closed at admission due to the per-source limit or a full table |
+| `dnsp_client_denied_total{transport="udp"}` / `{transport="tcp"}` | Datagrams dropped or connections closed because the client is outside `--allow-client` |
+| `dnsp_queries_source_limited_total{transport="udp"}` / `{transport="tcp"}` | Queries answered `SERVFAIL` because their source already held `--max-inflight-per-source` request slots |
+| `dnsp_cache_lookups_total{qtype="A"\|"AAAA"\|"SVCB"\|"HTTPS",result="hit"\|"miss"}` | Cache lookups of cacheable queries by question type; the hit ratio of one type is `hit / (hit + miss)` |
+| `dnsp_cache_evictions_total{qtype=...}` | Entries that could still be served (live, or inside the `--serve-stale` window) replaced to make room for another question, by the evicted entry's type. Refreshing the same question or reusing an expired slot is not counted |
+| `dnsp_cache_stale_answers_total`, `dnsp_cache_stale_window_seconds` | Expired cache entries served because the upstream failed, and the configured `--serve-stale` window |
+| `dnsp_client_acl_networks`, `dnsp_queries_per_source_capacity` | Configured `--allow-client` networks (0 serves everyone) and the per-source slot limit |
 | `dnsp_udp_queries_coalesced_total` | UDP datagrams that joined an active transfer, including retransmits |
 | `dnsp_upstream_requests_total` | Submitted upstream DoH requests |
 | `dnsp_upstream_success_total`, `dnsp_upstream_failures_total`, `dnsp_upstream_timeouts_total` | Completion and errors |
@@ -563,10 +636,12 @@ Useful Prometheus-compatible series:
 | `dnsp_upstream_duration_seconds_bucket`, `_sum`, `_count` | Bounded completed-attempt latency histogram; cancelled attempts excluded |
 | `dnsp_client_duration_seconds_bucket`, `_sum`, `_count` | Complete client reply latency by `transport="udp"` or `"tcp"`, including cache and policy replies |
 | `dnsp_build_info` | Running daemon/libcurl version and built HTTP/2/3 capabilities |
+| `dnsp_edns_options_stripped_total{option="ecs"}`, `{option="cookie"}` | Client subnet and cookie options removed from queries before the upstream request |
 | `dnsp_upstream_hedges_started_total`, `_suppressed_total`, `_cancelled_total` | Parallel backup launches, capacity/setup suppression and cancelled losing attempts |
+| `dnsp_upstream_failovers_total{reason="timeout"}`, `{reason="connect"}`, `{reason="transport"}` | Queries retried on the backup after the primary failed: its share of the deadline ran out, it could not be resolved or connected to, or the connection broke or returned a partial or empty reply. HTTP error statuses and hedged parallel attempts are not counted here |
 | `dnsp_upstream_hedge_wins_total{role="primary"}`, `{role="backup"}` | Validated replies that win a launched race |
 | `dnsp_upstream_hedges_inflight` | Extra parallel attempts; `dnsp_queries_inflight` counts logical queries |
-| `dnsp_upstream_phase_duration_seconds_sum`, `dnsp_upstream_phase_duration_seconds_count` | Queue wait (libcurl 8.6+), new TLS handshake, and time from transfer-ready to first byte, selected by `phase` |
+| `dnsp_upstream_phase_duration_seconds_bucket`, `_sum`, `_count` | Latency histogram of queue wait (libcurl 8.6+), new TLS handshake, and time from transfer-ready to first byte, selected by `phase` |
 | `dnsp_curl_socket_callbacks_total`, `dnsp_curl_timer_callbacks_total` | Event-loop activity |
 
 Metrics reset when the process restarts. They do not expose query names or
@@ -664,6 +739,7 @@ before supplying a replacement. See
 
 ## Packages and releases
 
+The [4.14.0 release notes](docs/releases/4.14.0.md) cover EDNS client-subnet and cookie stripping, a client allow-list with a per-source request-slot share, opt-in serve-stale, cache and failover metrics, and persistent desktop Start/Stop controls.
 The [4.13.4 release notes](docs/releases/4.13.4.md) cover multiple HTTPS bootstrap addresses, in-flight UDP HTTPS/SVCB coalescing, and opt-in DoH transaction-ID normalization.
 The [4.13.3 release notes](docs/releases/4.13.3.md) cover upstream timing and failover improvements.
 The [4.13.2 release notes](docs/releases/4.13.2.md) cover safer Windows service upgrades.

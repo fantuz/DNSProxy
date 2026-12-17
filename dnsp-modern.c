@@ -30,7 +30,8 @@ enum { DNS_HEADER=12, UDP_RX_MAX=65527, UDP_REPLY_MAX=4096, UDP_REPLY_DEFAULT=12
        MIN_TIMEOUT_MS=100, MAX_DOH_TIMEOUT_MS=60000, MAX_TCP_TIMEOUT_MS=600000,
        DNS_OPT_SIZE=11, CACHE_MAX_ENTRIES=1024, CACHE_MAX_QUERY=DNS_HEADER+255+4+DNS_OPT_SIZE,
        CACHE_MAX_REPLY=4096, CACHE_MAX_ANSWERS=128, CACHE_MAX_TTL=3600,
-       CACHE_WAYS=2, CACHE_MAX_KEY=3+255 };
+       CACHE_WAYS=2, CACHE_MAX_KEY=3+255,
+       CACHE_STALE_TTL=30, CACHE_STALE_MAX_SECONDS=259200 }; /* RFC 8767 suggests 30 s and 1-3 days */
 enum { MAX_IDLE_EASIES=16, MAX_PARALLEL_BACKUPS=16 };
 /* Queries a TCP connection may have outstanding (dispatched upstream or with
  * the reply not yet written). Beyond that, frames wait in the kernel buffer. */
@@ -292,6 +293,7 @@ struct Query {
     bool hedge_secondary,hedge_launched;
     DnsInfo info;
     struct sockaddr_storage peer;dnsp_socklen_t peer_len;
+    struct sockaddr_storage source; /* client address for per-source accounting, also for TCP */
     UdpLocal udp_local;
     Client *client;uint64_t generation;dnsp_socket_t udp_fd;uint16_t client_id;
     bool shareable_udp,added_padding,retried_stale,zero_upstream_id;
@@ -309,6 +311,25 @@ static const double latency_bounds[LATENCY_BUCKETS]={
     .001,.0025,.005,.01,.025,.05,.1,.25,.5,1,2.5,5,10,60
 };
 enum { RCODE_BADVERS=6, RCODE_OTHER, RCODE_BUCKETS };
+/* Why a query moved to the backup after its primary attempt failed. */
+enum { FAILOVER_REASONS=3 };
+static const char *const failover_labels[FAILOVER_REASONS]={"timeout","connect","transport"};
+static size_t failover_reason(CURLcode code) {
+    switch(code) {
+        case CURLE_OPERATION_TIMEDOUT: return 0;
+        case CURLE_COULDNT_RESOLVE_HOST:
+        case CURLE_COULDNT_CONNECT: return 1;
+        default: return 2; /* reset, empty or truncated reply, stream or QUIC error */
+    }
+}
+/* The question types the cache accepts, in the order of the per-type counters. */
+enum { CACHE_QTYPES=4 };
+static const uint16_t cache_qtype_codes[CACHE_QTYPES]={1,28,64,65};
+static const char *const cache_qtype_labels[CACHE_QTYPES]={"A","AAAA","SVCB","HTTPS"};
+static size_t cache_qtype_index(uint16_t qtype) {
+    for(size_t i=0;i<CACHE_QTYPES;i++) if(cache_qtype_codes[i]==qtype) return i;
+    return 0; /* unreachable: cache_key_for() only accepts the four types */
+}
 static const char *const rcode_labels[RCODE_BUCKETS]={
     "NOERROR","FORMERR","SERVFAIL","NXDOMAIN","NOTIMP","REFUSED","BADVERS","OTHER"
 };
@@ -319,11 +340,16 @@ typedef struct {
       truncated,requests_new_connections,requests_reused_connections,easy_handles_reused,
       http1,http2,http3,socket_callbacks,timer_callbacks,timer_fires,
       tcp_accepted,tcp_rejected_source,tcp_rejected_capacity,tcp_closed,tcp_keepalive_queries,tcp_pipeline_buffered,
-      tcp_half_closes,tcp_idle_timeouts,tcp_io_timeouts,tcp_cancelled_upstream,cache_hits,cache_misses;
+      tcp_half_closes,tcp_idle_timeouts,tcp_io_timeouts,tcp_cancelled_upstream,cache_hits,cache_misses,
+      cache_stale_served;
     uint64_t udp_queries_coalesced,client_rcodes[RCODE_BUCKETS];
     Histogram upstream_phase[PHASE_COUNT];
     Histogram client_latency[2],upstream_latency;
     uint64_t hedges_started,hedges_suppressed,hedges_cancelled,hedge_primary_wins,hedge_backup_wins;
+    uint64_t edns_ecs_stripped,edns_cookies_stripped;
+    uint64_t client_denied[2],source_limited[2]; /* index 0: UDP, 1: TCP */
+    uint64_t cache_lookups[CACHE_QTYPES][2],cache_evictions[CACHE_QTYPES]; /* [type][0 miss, 1 hit] */
+    uint64_t failovers[FAILOVER_REASONS];
 } Metrics;
 static Metrics metrics;
 static uint64_t resolver_started_ms;
@@ -333,7 +359,7 @@ static CURLM *multi;
 static CURL *idle_easies[MAX_IDLE_EASIES];
 static size_t idle_easy_count;
 static Upstream primary,backup;
-static bool edns_padding,doh_zero_id;
+static bool edns_padding,doh_zero_id,forward_ecs;
 static long upstream_http_version=CURL_HTTP_VERSION_1_1;
 static struct curl_slist *doh_headers;
 static const char *ca_file; /* custom CA bundle for upstream TLS verification */
@@ -344,11 +370,80 @@ static uint64_t curl_socket_generation;
 static int64_t curl_deadline=-1;
 static uint64_t tcp_idle_ms=TCP_IDLE_MS,tcp_io_ms=TCP_IO_MS;
 static size_t tcp_max_per_source=TCP_MAX_PER_SOURCE;
+/* Client allow-list: empty means every source is served. */
+enum { MAX_ALLOW_CLIENTS=64 };
+typedef struct {int family;unsigned char addr[16];unsigned prefix;} ClientNet;
+static ClientNet allow_nets[MAX_ALLOW_CLIENTS];
+static size_t allow_net_count;
+/* One source may hold at most three quarters of the shared request slots. */
+static size_t source_inflight_limit=MAX_ACTIVE*3/4;
+static void mask_prefix(unsigned char *addr,size_t len,unsigned prefix) {
+    for(size_t i=0;i<len;i++) {
+        unsigned keep=prefix>=8?8:prefix;
+        prefix-=keep;
+        addr[i]&=keep?(unsigned char)(0xffu<<(8-keep)):0;
+    }
+}
+/* Accepts "ADDRESS" or "ADDRESS/PREFIX" for IPv4 and IPv6; host bits are cleared. */
+static bool parse_client_net(const char *text,ClientNet *net) {
+    char host[INET6_ADDRSTRLEN+1];
+    const char *slash=strchr(text,'/');
+    size_t len=slash?(size_t)(slash-text):strlen(text);
+    if(!len || len>=sizeof(host)) return false;
+    memcpy(host,text,len);host[len]=0;
+    memset(net,0,sizeof(*net));
+    unsigned limit;
+    if(strchr(host,':')) {
+        struct in6_addr addr;
+        if(strchr(host,'%') || inet_pton(AF_INET6,host,&addr)!=1) return false;
+        net->family=AF_INET6;memcpy(net->addr,&addr,16);limit=128;
+    } else {
+        struct in_addr addr;
+        if(inet_pton(AF_INET,host,&addr)!=1) return false;
+        net->family=AF_INET;memcpy(net->addr,&addr,4);limit=32;
+    }
+    net->prefix=limit;
+    if(slash) {
+        const char *digits=slash+1;
+        size_t count=strlen(digits);
+        if(!count || count>3) return false;
+        unsigned value=0;
+        for(size_t i=0;i<count;i++) {
+            if(digits[i]<'0' || digits[i]>'9') return false;
+            value=value*10+(unsigned)(digits[i]-'0');
+        }
+        if(value>limit) return false;
+        net->prefix=value;
+    }
+    mask_prefix(net->addr,net->family==AF_INET?4:16,net->prefix);
+    return true;
+}
+static bool client_allowed(const struct sockaddr_storage *peer) {
+    if(!allow_net_count) return true;
+    int family=peer->ss_family;
+    const unsigned char *addr;
+    if(family==AF_INET) addr=(const unsigned char*)&((const struct sockaddr_in*)peer)->sin_addr;
+    else if(family==AF_INET6) {
+        const struct in6_addr *a6=&((const struct sockaddr_in6*)peer)->sin6_addr;
+        if(IN6_IS_ADDR_V4MAPPED(a6)) {family=AF_INET;addr=a6->s6_addr+12;}
+        else addr=a6->s6_addr;
+    } else return false;
+    size_t len=family==AF_INET?4:16;
+    for(size_t i=0;i<allow_net_count;i++) {
+        if(allow_nets[i].family!=family) continue;
+        unsigned char probe[16];
+        memcpy(probe,addr,len);
+        mask_prefix(probe,len,allow_nets[i].prefix);
+        if(!memcmp(probe,allow_nets[i].addr,len)) return true;
+    }
+    return false;
+}
 static long doh_connect_ms=DOH_CONNECT_MS,doh_timeout_ms=DOH_TIMEOUT_MS;
 static long upstream_hedge_ms;
 static long failover_primary_share=50;
 static CacheEntry *answer_cache;
 static size_t cache_entries;
+static uint64_t serve_stale_ms; /* 0: expired entries are never served */
 static PolicyConfig policy_config;
 static Policy *domain_policy;
 static PolicyWorker policy_worker;
@@ -464,7 +559,7 @@ static void policy_tick(uint64_t now) {
 }
 
 /* Response space includes a fixed-cardinality set of latency buckets. */
-enum { METRICS_BODY_MAX=24576, METRICS_HEADER_MAX=1024 };
+enum { METRICS_BODY_MAX=32768, METRICS_HEADER_MAX=1024 };
 typedef struct {
     dnsp_socket_t fd;uint64_t generation,last_ms;
     char request[512];size_t have;
@@ -474,13 +569,14 @@ static MetricClient metric_clients[MAX_METRICS_CLIENTS];
 
 typedef enum {
     LOG_CAPACITY,LOG_SETUP,LOG_TIMEOUT,LOG_TRANSPORT,LOG_STATUS,LOG_CONTENT,LOG_DNS,
-    LOG_TCP_BUFFER,LOG_COUNT
+    LOG_TCP_BUFFER,LOG_SOURCE,LOG_COUNT
 } Failure;
 static void log_failure(Failure event,bool tcp,CURLcode code,long status,
                         const Upstream *endpoint,long proxy_status) {
     static const char *const names[LOG_COUNT]={
         "capacity","upstream_setup","upstream_timeout","upstream_transport",
-        "upstream_http_status","upstream_content_type","upstream_dns_response","tcp_buffer_allocation"
+        "upstream_http_status","upstream_content_type","upstream_dns_response","tcp_buffer_allocation",
+        "source_inflight_limit"
     };
     static const char *const roles[]={"none","primary","backup"};
     static struct {uint64_t next,suppressed;} rate[LOG_COUNT][3];
@@ -791,6 +887,10 @@ static bool cache_key_for(const unsigned char *p,size_t n,const DnsInfo *info,Ca
 static bool cache_entry_live(const CacheEntry *entry,uint64_t now) {
     return entry->key_len && now>=entry->received_ms && now<entry->expires_ms;
 }
+/* Live, or expired but still inside the --serve-stale window. */
+static bool cache_entry_retained(const CacheEntry *entry,uint64_t now) {
+    return entry->key_len && now>=entry->received_ms && now<entry->expires_ms+serve_stale_ms;
+}
 /* A key maps to one set of CACHE_WAYS adjacent entries. */
 static CacheEntry *cache_set_for(const CacheKey *key,size_t *ways) {
     size_t sets=(cache_entries+CACHE_WAYS-1)/CACHE_WAYS;
@@ -801,6 +901,14 @@ static CacheEntry *cache_set_for(const CacheKey *key,size_t *ways) {
 static bool cache_entry_matches(const CacheEntry *entry,const CacheKey *key) {
     return entry->key_len==key->len && memcmp(entry->key,key->bytes,key->len)==0;
 }
+/* The matching entry while it is live or, with --serve-stale, recently expired. */
+static CacheEntry *cache_find_retained(const CacheKey *key,uint64_t now) {
+    size_t ways;
+    CacheEntry *set=cache_set_for(key,&ways);
+    for(size_t i=0;i<ways;i++)
+        if(cache_entry_retained(&set[i],now) && cache_entry_matches(&set[i],key)) return &set[i];
+    return NULL;
+}
 static CacheEntry *cache_find(const CacheKey *key,uint64_t now) {
     size_t ways;
     CacheEntry *set=cache_set_for(key,&ways);
@@ -808,8 +916,8 @@ static CacheEntry *cache_find(const CacheKey *key,uint64_t now) {
         if(cache_entry_live(&set[i],now) && cache_entry_matches(&set[i],key)) return &set[i];
     return NULL;
 }
-/* Reuse the way holding this key, else a free or expired way, else evict the
- * least recently used one. */
+/* Reuse the way holding this key, else a free way or one past its stale window,
+ * else evict the least recently used one. */
 static CacheEntry *cache_victim(const CacheKey *key,uint64_t now) {
     size_t ways;
     CacheEntry *set=cache_set_for(key,&ways),*victim=NULL;
@@ -817,8 +925,8 @@ static CacheEntry *cache_victim(const CacheKey *key,uint64_t now) {
         CacheEntry *entry=&set[i];
         if(entry->key_len && cache_entry_matches(entry,key)) return entry;
         if(!victim) {victim=entry;continue;}
-        if(!cache_entry_live(victim,now)) continue; /* a free way is already chosen */
-        if(!cache_entry_live(entry,now) || entry->used_ms<victim->used_ms) victim=entry;
+        if(!cache_entry_retained(victim,now)) continue; /* a free way is already chosen */
+        if(!cache_entry_retained(entry,now) || entry->used_ms<victim->used_ms) victim=entry;
     }
     return victim;
 }
@@ -1007,6 +1115,10 @@ static void cache_store(Query *q,const DnsInfo *info,uint64_t age_ms) {
     if(now && age_ms<lifetime) {
         CacheEntry *entry=cache_victim(&q->cache_key,now);
         if(!entry) return;
+        /* Replacing an entry that could still be served for another question is an eviction;
+         * refreshing the same question or reusing an expired slot is not. */
+        if(cache_entry_retained(entry,now) && !cache_entry_matches(entry,&q->cache_key))
+            metrics.cache_evictions[cache_qtype_index((uint16_t)((entry->key[1]<<8)|entry->key[2]))]++;
         entry->key_len=q->cache_key.len;
         entry->reply_len=q->resp_len;
         entry->ttls=ttls;
@@ -1017,10 +1129,14 @@ static void cache_store(Query *q,const DnsInfo *info,uint64_t age_ms) {
         memcpy(entry->reply,q->response,q->resp_len);
     }
 }
-static bool cache_reply(Query *q,const unsigned char *request) {
-    if(!q->cache_key.len) return false;
-    uint64_t now=dnsp_clock_ms(true);
-    CacheEntry *entry=cache_find(&q->cache_key,now);
+static void set_ttl(unsigned char *field,uint32_t ttl) {
+    field[0]=(unsigned char)(ttl>>24);field[1]=(unsigned char)(ttl>>16);
+    field[2]=(unsigned char)(ttl>>8);field[3]=(unsigned char)ttl;
+}
+/* Answer from ENTRY.  A live entry has its TTLs aged.  An expired one (only
+ * possible with --serve-stale) is a stale answer under RFC 8767: every TTL is
+ * CACHE_STALE_TTL so resolvers ask again soon, and AD is never asserted. */
+static bool cache_send(Query *q,const unsigned char *request,CacheEntry *entry,uint64_t now) {
     if(!entry || (!q->client && entry->reply_len>q->info.udp_limit) ||
        entry->reply_len<DNS_HEADER+q->info.qname_len+4) return false;
     entry->used_ms=now;
@@ -1030,10 +1146,28 @@ static bool cache_reply(Query *q,const unsigned char *request) {
     /* The key ignores QNAME case. The stored question is uncompressed at the
      * same length, so restore this caller's spelling for 0x20 validation. */
     memcpy(reply+DNS_HEADER,request+DNS_HEADER,q->info.qname_len);
-    uint64_t age_ms=entry->age_ms+(now-entry->received_ms);
-    for(size_t i=0;i<entry->ttls.count;i++) age_ttl(reply+entry->ttls.offset[i],age_ms/1000u);
+    if(cache_entry_live(entry,now)) {
+        uint64_t age_ms=entry->age_ms+(now-entry->received_ms);
+        for(size_t i=0;i<entry->ttls.count;i++) age_ttl(reply+entry->ttls.offset[i],age_ms/1000u);
+    } else {
+        for(size_t i=0;i<entry->ttls.count;i++) set_ttl(reply+entry->ttls.offset[i],CACHE_STALE_TTL);
+        reply[3]&=(unsigned char)~0x20;
+        metrics.cache_stale_served++;
+    }
     reply_dns(q,reply,entry->reply_len,0,true);
     return true;
+}
+static bool cache_reply(Query *q,const unsigned char *request) {
+    if(!q->cache_key.len) return false;
+    uint64_t now=dnsp_clock_ms(true);
+    return cache_send(q,request,cache_find(&q->cache_key,now),now);
+}
+/* The upstream failed for a query that has no fresh answer: serve an expired one if allowed. */
+static bool cache_stale_reply(Query *q,const unsigned char *request,size_t request_len) {
+    CacheKey key;
+    if(!serve_stale_ms || !cache_key_for(request,request_len,&q->info,&key)) return false;
+    uint64_t now=dnsp_clock_ms(true);
+    return cache_send(q,request,cache_find_retained(&key,now),now);
 }
 static void record_client_query(Client *client) {
     if(client) {
@@ -1079,6 +1213,37 @@ static void strip_doh_padding(Query *q,const DnsInfo *info) {
     p[start-1]=(unsigned char)rdlen;
     q->resp_len=write_pos;
 }
+/* A client's EDNS Client Subnet (RFC 7871) reveals its network prefix to the upstream
+ * operator, and a DNS cookie (RFC 7873) is a stable identifier across queries. The
+ * HTTPS exchange is authenticated by TLS, so neither helps the resolution. Remove them
+ * in place from the final OPT record. A signed message (TSIG, SIG(0)) or an OPT that is
+ * not the last record is forwarded unchanged, since rewriting it would break the
+ * signature or the layout this parser verified. */
+enum { EDNS_ECS_CODE=8, EDNS_COOKIE_CODE=10 };
+static size_t strip_client_options(unsigned char *p,size_t n,const DnsInfo *info) {
+    if(!info->final_opt_rdlen || info->message_signature) return n;
+    size_t start=info->final_opt_rdlen+2,write_pos=start;
+    uint64_t ecs=0,cookies=0;
+    for(size_t pos=start;pos<n;) {
+        size_t len=4+be16(p+pos+2);
+        uint16_t code=be16(p+pos);
+        bool drop=code==EDNS_COOKIE_CODE || (code==EDNS_ECS_CODE && !forward_ecs);
+        if(drop) {
+            if(code==EDNS_ECS_CODE) ecs++; else cookies++;
+        } else {
+            if(write_pos!=pos) memmove(p+write_pos,p+pos,len);
+            write_pos+=len;
+        }
+        pos+=len;
+    }
+    if(write_pos==n) return n;
+    size_t rdlen=write_pos-start;
+    p[start-2]=(unsigned char)(rdlen>>8);
+    p[start-1]=(unsigned char)rdlen;
+    metrics.edns_ecs_stripped+=ecs;
+    metrics.edns_cookies_stripped+=cookies;
+    return write_pos;
+}
 static bool join_udp_query(const Query *pending,const unsigned char *data) {
     uint64_t arrival=clock_ms();
     UdpWaiter incoming={.peer=pending->peer,.peer_len=pending->peer_len,.local=pending->udp_local,.id=be16(data),
@@ -1100,7 +1265,7 @@ static bool join_udp_query(const Query *pending,const unsigned char *data) {
     available->udp_waiters[available->udp_waiter_count++]=incoming;
     return true;
 }
-static bool submit_until(const unsigned char *data,size_t len,Client *client,dnsp_socket_t udp_fd,
+static bool submit_until(unsigned char *data,size_t len,Client *client,dnsp_socket_t udp_fd,
                          const struct sockaddr_storage *peer,dnsp_socklen_t peer_len,UdpLocal local,
                          uint64_t deadline_ms,Upstream *endpoint,uint64_t request_started_ms);
 static void retry_udp_waiters(const Query *q,size_t count) {
@@ -1345,7 +1510,9 @@ static bool retry_on_backup(Query *q,CURLcode code,long status,long proxy_status
     q->shareable_udp=false; /* Keep the existing waiters on this query. */
     now=clock_ms();
     if(now>=q->failover_deadline_ms) return false;
-    return start_upstream(q,(long)(q->failover_deadline_ms-now));
+    if(!start_upstream(q,(long)(q->failover_deadline_ms-now))) return false;
+    metrics.failovers[failover_reason(code)]++;
+    return true;
 }
 static void record_phase(TimingPhase phase,curl_off_t usec) {
     observe_latency(&metrics.upstream_phase[phase],(double)usec/1e6);
@@ -1452,7 +1619,7 @@ static void complete(Query *q,CURLcode code,bool deadline_expired) {
         }
         if(!q->hedge_launched && retry_stale_connection(q,code,status,proxy_status,connects)) return;
         if(!q->hedge_launched && retry_on_backup(q,code,status,proxy_status)) return;
-        send_error(q,q->request,2);
+        if(!cache_stale_reply(q,q->request,q->req_len)) send_error(q,q->request,2);
     }
     Client *client=q->client;
     bool attached=client && client->fd!=DNSP_BAD_SOCKET && client->generation==q->generation;
@@ -1463,17 +1630,29 @@ static void complete(Query *q,CURLcode code,bool deadline_expired) {
     if(retries) retry_udp_waiters(q,retries);
     free_query(q);
 }
-static bool submit_until(const unsigned char *data,size_t len,Client *client,dnsp_socket_t udp_fd,
+/* Request slots held by one source, parallel backup attempts included. */
+static size_t source_inflight(const struct sockaddr_storage *source) {
+    size_t count=0;
+    for(const Query *q=active;q;q=q->next)
+        if(dnsp_same_tcp_source(&q->source,source)) count++;
+    return count;
+}
+static bool submit_until(unsigned char *data,size_t len,Client *client,dnsp_socket_t udp_fd,
                          const struct sockaddr_storage *peer,dnsp_socklen_t peer_len,UdpLocal local,
                          uint64_t deadline_ms,Upstream *endpoint,uint64_t request_started_ms) {
     DnsInfo info;
     DnsResult result=dns_parse(data,len,NULL,&info);
+    if(result==DNS_OK) {
+        size_t stripped=strip_client_options(data,len,&info);
+        if(stripped!=len) {len=stripped;result=dns_parse(data,len,NULL,&info);}
+    }
     if(result==DNS_DROP) {metrics.invalid_queries++;return false;}
     Query pending={.req_len=len,.info=info,.client=client,.generation=client?client->generation:0,
                    .client_id=be16(data),
                    .udp_fd=udp_fd,.peer_len=peer_len,.udp_local=local,.upstream=endpoint,
                    .started_ms=request_started_ms?request_started_ms:client?client->query_started_ms:clock_ms()};
     if(peer) pending.peer=*peer;
+    pending.source=client?client->source:pending.peer;
     if(result!=DNS_OK) {
         if(result==DNS_FORMERR) metrics.invalid_queries++;
         send_error(&pending,data,result==DNS_NOTIMP?4:1);
@@ -1487,16 +1666,21 @@ static bool submit_until(const unsigned char *data,size_t len,Client *client,dns
     long timeout_ms=doh_timeout_ms;
     if(deadline_ms) {
         uint64_t now=clock_ms();
-        if(now>=deadline_ms) {send_error(&pending,data,2);return true;}
+        if(now>=deadline_ms) {
+            if(!cache_stale_reply(&pending,data,len)) send_error(&pending,data,2);
+            return true;
+        }
         if(deadline_ms-now<(uint64_t)timeout_ms) timeout_ms=(long)(deadline_ms-now);
     } else if(endpoint==&primary) (void)cache_key_for(data,len,&info,&pending.cache_key);
     if(pending.cache_key.len) {
         if(cache_reply(&pending,data)) {
             metrics.cache_hits++;
+            metrics.cache_lookups[cache_qtype_index(info.qtype)][1]++;
             record_client_query(client);
             return true;
         }
         metrics.cache_misses++;
+        metrics.cache_lookups[cache_qtype_index(info.qtype)][0]++;
     }
     /* Share only unsigned UDP cacheable types without additional records. */
     pending.shareable_udp=!deadline_ms && !client &&
@@ -1509,9 +1693,18 @@ static bool submit_until(const unsigned char *data,size_t len,Client *client,dns
         record_client_query(NULL);
         return true;
     }
+    /* A full pool is overload whoever asks; the per-source share only limits a source
+     * while other sources could still be served. */
     if(active_count>=MAX_ACTIVE) {
         log_failure(LOG_CAPACITY,client!=NULL,CURLE_OK,0,NULL,0);
         goto reject;
+    }
+    /* Retries of an admitted query (deadline_ms set) keep their slot. */
+    if(!deadline_ms && source_inflight(&pending.source)>=source_inflight_limit) {
+        metrics.source_limited[client!=NULL]++;
+        log_failure(LOG_SOURCE,client!=NULL,CURLE_OK,0,NULL,0);
+        send_error(&pending,data,2);
+        return true; /* A local reply is queued for a valid TCP query. */
     }
 
     if(endpoint==&primary && backup.url && failover_eligible(data,&info) && timeout_ms>1) {
@@ -1554,7 +1747,7 @@ reject:
     send_error(&pending,data,2);
     return true; /* A local reply is queued for a valid TCP query. */
 }
-static bool submit(const unsigned char *data,size_t len,Client *client,dnsp_socket_t udp_fd,
+static bool submit(unsigned char *data,size_t len,Client *client,dnsp_socket_t udp_fd,
                    const struct sockaddr_storage *peer,dnsp_socklen_t peer_len,UdpLocal local) {
     return submit_until(data,len,client,udp_fd,peer,peer_len,local,0,&primary,0);
 }
@@ -1622,8 +1815,8 @@ static dnsp_socket_t listener(const char *role,int type,const char *bindip,int p
         if(options && nonblock(fd)==0 && bind(fd,address->ai_addr,(dnsp_socklen_t)address->ai_addrlen)==0 &&
            (type!=SOCK_STREAM || listen(fd,128)==0)) {
             if(!local && !strcmp(role,"dns_udp"))
-                fprintf(stderr,"level=warning event=dns_exposure address=%s port=%d action=restrict_clients_in_firewall\n",
-                        bindip,port);
+                fprintf(stderr,"level=warning event=dns_exposure address=%s port=%d action=restrict_clients_in_firewall"
+                        " allow_clients=%zu\n",bindip,port,allow_net_count);
             freeaddrinfo(address);return fd;
         }
     }
@@ -1729,6 +1922,7 @@ static void udp_io(dnsp_socket_t fd) {
         dnsp_ssize_t n=dnsp_recv_udp(fd,buf,sizeof(buf),&peer,&peer_len,&local,&truncated);
         if(n<0) break;
         received+=(size_t)n;
+        if(!client_allowed(&peer)) {metrics.client_denied[0]++;continue;} /* silent: no reply to scanners or spoofed sources */
         if(truncated) {metrics.invalid_queries++;continue;}
         (void)submit(buf,(size_t)n,NULL,fd,&peer,peer_len,local);
     }
@@ -1802,7 +1996,9 @@ static void report_status(uint64_t uptime_ms,const char *bindip,int port,int met
             " inflight=%zu max_inflight=%d tcp_clients=%zu max_tcp_clients=%d max_tcp_per_source=%zu"
             " tcp_rejected_source=%" PRIu64 " tcp_rejected_capacity=%" PRIu64
             " blocked_queries=%" PRIu64 " blocked_aliases=%" PRIu64 " blocklist_generation=%" PRIu64
-            " blocklist_entries=%zu allowlist_entries=%zu blocklist_bytes=%zu reload_failures=%" PRIu64 "\n",
+            " blocklist_entries=%zu allowlist_entries=%zu blocklist_bytes=%zu reload_failures=%" PRIu64
+            " client_acl_networks=%zu client_denied=%" PRIu64 " source_limited=%" PRIu64
+            " max_inflight_per_source=%zu serve_stale_s=%" PRIu64 " stale_answers=%" PRIu64 "\n",
             uptime_ms,bindip,port,metrics_port,primary.loopback_http?"http":"https",http_preference,
             primary.bootstrap?"enabled":"disabled",backup.url?"enabled":"disabled",
             max_host_connections,doh_connect_ms,doh_timeout_ms,failover_primary_share,
@@ -1817,7 +2013,10 @@ static void report_status(uint64_t uptime_ms,const char *bindip,int port,int met
             metrics.tcp_rejected_source,metrics.tcp_rejected_capacity,
             policy_blocked_queries,policy_blocked_aliases,domain_policy?domain_policy->generation:0,
             domain_policy?domain_policy->deny.count:0,domain_policy?domain_policy->allow.count:0,
-            domain_policy?domain_policy->bytes:0,policy_reload_failed);
+            domain_policy?domain_policy->bytes:0,policy_reload_failed,
+            allow_net_count,metrics.client_denied[0]+metrics.client_denied[1],
+            metrics.source_limited[0]+metrics.source_limited[1],source_inflight_limit,
+            serve_stale_ms/1000u,metrics.cache_stale_served);
 }
 static bool append_histogram(char *body,size_t cap,size_t *used,const char *name,
                              const char *label,const char *value,const Histogram *hist) {
@@ -1851,106 +2050,177 @@ static void metric_response(MetricClient *c) {
     uint64_t policy_now=dnsp_clock_ms(true);
     uint64_t policy_age=domain_policy && policy_now>=domain_policy->loaded_ms?
                         (policy_now-domain_policy->loaded_ms)/1000u:0;
-    char body[METRICS_BODY_MAX];int n=snprintf(body,sizeof(body),
+    char body[METRICS_BODY_MAX];size_t used=0;int n;
+    n=snprintf(body+used,sizeof(body)-used,
+        "# HELP dnsp_queries_total Client DNS queries submitted, by client transport.\n"
         "# TYPE dnsp_queries_total counter\n"
         "dnsp_queries_total{transport=\"udp\"} %llu\n"
         "dnsp_queries_total{transport=\"tcp\"} %llu\n"
+        "# HELP dnsp_queries_satisfied_total Complete NOERROR and NXDOMAIN replies written to client sockets.\n"
         "# TYPE dnsp_queries_satisfied_total counter\n"
         "dnsp_queries_satisfied_total %" PRIu64 "\n"
+        "# HELP dnsp_cache_hits_total Client queries answered from the answer cache.\n"
         "# TYPE dnsp_cache_hits_total counter\n"
         "dnsp_cache_hits_total %" PRIu64 "\n"
+        "# HELP dnsp_cache_misses_total Cacheable client queries that needed an upstream request.\n"
         "# TYPE dnsp_cache_misses_total counter\n"
         "dnsp_cache_misses_total %" PRIu64 "\n"
+        "# HELP dnsp_udp_queries_coalesced_total UDP datagrams that joined an active upstream transfer, including retransmits.\n"
         "# TYPE dnsp_udp_queries_coalesced_total counter\n"
         "dnsp_udp_queries_coalesced_total %" PRIu64 "\n"
+        "# HELP dnsp_tcp_connections_accepted_total DNS over TCP connections accepted.\n"
         "# TYPE dnsp_tcp_connections_accepted_total counter\n"
         "dnsp_tcp_connections_accepted_total %llu\n"
+        "# HELP dnsp_tcp_connections_rejected_total DNS over TCP connections closed at admission, by reason.\n"
         "# TYPE dnsp_tcp_connections_rejected_total counter\n"
         "dnsp_tcp_connections_rejected_total{reason=\"source_limit\"} %" PRIu64 "\n"
         "dnsp_tcp_connections_rejected_total{reason=\"capacity\"} %" PRIu64 "\n"
+        "# HELP dnsp_tcp_connections_closed_total DNS over TCP connections closed.\n"
         "# TYPE dnsp_tcp_connections_closed_total counter\n"
         "dnsp_tcp_connections_closed_total %llu\n"
+        "# HELP dnsp_tcp_keepalive_queries_total Queries received on an already used DNS over TCP connection.\n"
         "# TYPE dnsp_tcp_keepalive_queries_total counter\n"
         "dnsp_tcp_keepalive_queries_total %llu\n"
+        "# HELP dnsp_tcp_pipeline_buffered_total Queries buffered behind an earlier query on one TCP connection.\n"
         "# TYPE dnsp_tcp_pipeline_buffered_total counter\n"
         "dnsp_tcp_pipeline_buffered_total %llu\n"
+        "# HELP dnsp_tcp_half_closes_total TCP connections whose client closed its sending side.\n"
         "# TYPE dnsp_tcp_half_closes_total counter\n"
         "dnsp_tcp_half_closes_total %llu\n"
+        "# HELP dnsp_tcp_idle_timeouts_total TCP connections closed after waiting idle for a query.\n"
         "# TYPE dnsp_tcp_idle_timeouts_total counter\n"
-        "dnsp_tcp_idle_timeouts_total %llu\n"
+        "dnsp_tcp_idle_timeouts_total %llu\n",
+        (unsigned long long)metrics.udp_queries, (unsigned long long)metrics.tcp_queries, metrics.queries_satisfied,
+        metrics.cache_hits, metrics.cache_misses, metrics.udp_queries_coalesced,
+        (unsigned long long)metrics.tcp_accepted, metrics.tcp_rejected_source, metrics.tcp_rejected_capacity,
+        (unsigned long long)metrics.tcp_closed, (unsigned long long)metrics.tcp_keepalive_queries,
+        (unsigned long long)metrics.tcp_pipeline_buffered, (unsigned long long)metrics.tcp_half_closes,
+        (unsigned long long)metrics.tcp_idle_timeouts);
+    if(n<0 || (size_t)n>=sizeof(body)-used) {close_metric(c);return;}
+    used+=(size_t)n;
+    n=snprintf(body+used,sizeof(body)-used,
+        "# HELP dnsp_tcp_io_timeouts_total TCP connections closed after a frame read or write deadline.\n"
         "# TYPE dnsp_tcp_io_timeouts_total counter\n"
         "dnsp_tcp_io_timeouts_total %llu\n"
+        "# HELP dnsp_tcp_cancelled_upstream_total Upstream requests cancelled because their TCP client disconnected.\n"
         "# TYPE dnsp_tcp_cancelled_upstream_total counter\n"
         "dnsp_tcp_cancelled_upstream_total %llu\n"
+        "# HELP dnsp_upstream_requests_total Upstream DoH requests submitted.\n"
         "# TYPE dnsp_upstream_requests_total counter\n"
         "dnsp_upstream_requests_total %llu\n"
+        "# HELP dnsp_upstream_success_total Upstream DoH requests that produced a valid DNS reply.\n"
+        "# TYPE dnsp_upstream_success_total counter\n"
         "dnsp_upstream_success_total %llu\n"
+        "# HELP dnsp_upstream_failures_total Upstream DoH requests that failed, including timeouts.\n"
+        "# TYPE dnsp_upstream_failures_total counter\n"
         "dnsp_upstream_failures_total %llu\n"
+        "# HELP dnsp_upstream_timeouts_total Upstream DoH requests that reached their deadline.\n"
+        "# TYPE dnsp_upstream_timeouts_total counter\n"
         "dnsp_upstream_timeouts_total %llu\n"
+        "# HELP dnsp_upstream_endpoint_requests_total Upstream attempts submitted, by endpoint role.\n"
+        "# TYPE dnsp_upstream_endpoint_requests_total counter\n"
         "dnsp_upstream_endpoint_requests_total{role=\"primary\"} %" PRIu64 "\n"
         "dnsp_upstream_endpoint_requests_total{role=\"backup\"} %" PRIu64 "\n"
+        "# HELP dnsp_upstream_endpoint_replies_total Valid upstream replies, by endpoint role.\n"
+        "# TYPE dnsp_upstream_endpoint_replies_total counter\n"
         "dnsp_upstream_endpoint_replies_total{role=\"primary\"} %" PRIu64 "\n"
         "dnsp_upstream_endpoint_replies_total{role=\"backup\"} %" PRIu64 "\n"
+        "# HELP dnsp_upstream_endpoint_failures_total Failed upstream attempts, by endpoint role.\n"
+        "# TYPE dnsp_upstream_endpoint_failures_total counter\n"
         "dnsp_upstream_endpoint_failures_total{role=\"primary\"} %" PRIu64 "\n"
         "dnsp_upstream_endpoint_failures_total{role=\"backup\"} %" PRIu64 "\n"
+        "# HELP dnsp_invalid_queries_total Client queries rejected as malformed.\n"
+        "# TYPE dnsp_invalid_queries_total counter\n"
         "dnsp_invalid_queries_total %llu\n"
+        "# HELP dnsp_invalid_responses_total Upstream replies rejected as invalid.\n"
+        "# TYPE dnsp_invalid_responses_total counter\n"
         "dnsp_invalid_responses_total %llu\n"
-        "dnsp_overload_total %llu\n"
+        "# HELP dnsp_overload_total Queries answered SERVFAIL because capacity or setup failed.\n"
+        "# TYPE dnsp_overload_total counter\n"
+        "dnsp_overload_total %llu\n",
+        (unsigned long long)metrics.tcp_io_timeouts, (unsigned long long)metrics.tcp_cancelled_upstream,
+        (unsigned long long)metrics.upstream_requests, (unsigned long long)metrics.upstream_ok,
+        (unsigned long long)metrics.upstream_failed, (unsigned long long)metrics.upstream_timeouts, primary.requests,
+        backup.requests, primary.replies, backup.replies, primary.failures, backup.failures,
+        (unsigned long long)metrics.invalid_queries, (unsigned long long)metrics.invalid_responses,
+        (unsigned long long)metrics.overload);
+    if(n<0 || (size_t)n>=sizeof(body)-used) {close_metric(c);return;}
+    used+=(size_t)n;
+    n=snprintf(body+used,sizeof(body)-used,
+        "# HELP dnsp_truncated_responses_total UDP replies sent with the TC bit set.\n"
+        "# TYPE dnsp_truncated_responses_total counter\n"
         "dnsp_truncated_responses_total %llu\n"
+        "# HELP dnsp_upstream_new_connections_total Upstream requests that opened a new connection.\n"
+        "# TYPE dnsp_upstream_new_connections_total counter\n"
         "dnsp_upstream_new_connections_total %llu\n"
+        "# HELP dnsp_upstream_reused_requests_total Upstream requests that reused a connection.\n"
+        "# TYPE dnsp_upstream_reused_requests_total counter\n"
         "dnsp_upstream_reused_requests_total %llu\n"
+        "# HELP dnsp_upstream_easy_handles_reused_total Transfers that took a reset easy handle from the idle pool.\n"
         "# TYPE dnsp_upstream_easy_handles_reused_total counter\n"
         "dnsp_upstream_easy_handles_reused_total %" PRIu64 "\n"
+        "# HELP dnsp_upstream_http_responses_total Upstream responses, by negotiated HTTP version.\n"
+        "# TYPE dnsp_upstream_http_responses_total counter\n"
         "dnsp_upstream_http_responses_total{version=\"1\"} %llu\n"
         "dnsp_upstream_http_responses_total{version=\"2\"} %llu\n"
         "dnsp_upstream_http_responses_total{version=\"3\"} %llu\n"
+        "# HELP dnsp_curl_socket_callbacks_total libcurl socket callbacks handled by the event loop.\n"
+        "# TYPE dnsp_curl_socket_callbacks_total counter\n"
         "dnsp_curl_socket_callbacks_total %llu\n"
+        "# HELP dnsp_curl_timer_callbacks_total libcurl timer callbacks handled by the event loop.\n"
+        "# TYPE dnsp_curl_timer_callbacks_total counter\n"
         "dnsp_curl_timer_callbacks_total %llu\n"
+        "# HELP dnsp_curl_timer_fires_total libcurl timers that expired.\n"
+        "# TYPE dnsp_curl_timer_fires_total counter\n"
         "dnsp_curl_timer_fires_total %llu\n"
+        "# HELP dnsp_queries_inflight Logical queries waiting for an upstream reply.\n"
         "# TYPE dnsp_queries_inflight gauge\n"
         "dnsp_queries_inflight %zu\n"
+        "# HELP dnsp_tcp_clients Open DNS over TCP client connections.\n"
+        "# TYPE dnsp_tcp_clients gauge\n"
         "dnsp_tcp_clients %zu\n"
+        "# HELP dnsp_curl_socket_watches Sockets currently watched on behalf of libcurl.\n"
+        "# TYPE dnsp_curl_socket_watches gauge\n"
         "dnsp_curl_socket_watches %zu\n"
+        "# HELP dnsp_blocked_queries_total Queries answered locally by a blocklist rule.\n"
         "# TYPE dnsp_blocked_queries_total counter\n"
         "dnsp_blocked_queries_total %" PRIu64 "\n"
+        "# HELP dnsp_blocked_aliases_total Upstream replies replaced because an alias target matched a blocklist rule.\n"
         "# TYPE dnsp_blocked_aliases_total counter\n"
-        "dnsp_blocked_aliases_total %" PRIu64 "\n"
+        "dnsp_blocked_aliases_total %" PRIu64 "\n",
+        (unsigned long long)metrics.truncated, (unsigned long long)metrics.requests_new_connections,
+        (unsigned long long)metrics.requests_reused_connections, metrics.easy_handles_reused,
+        (unsigned long long)metrics.http1, (unsigned long long)metrics.http2, (unsigned long long)metrics.http3,
+        (unsigned long long)metrics.socket_callbacks, (unsigned long long)metrics.timer_callbacks,
+        (unsigned long long)metrics.timer_fires, active_count-parallel_backups(), tcp_open_count(),
+        curl_socket_count, policy_blocked_queries, policy_blocked_aliases);
+    if(n<0 || (size_t)n>=sizeof(body)-used) {close_metric(c);return;}
+    used+=(size_t)n;
+    n=snprintf(body+used,sizeof(body)-used,
+        "# HELP dnsp_blocklist_entries Loaded policy rules, by action.\n"
         "# TYPE dnsp_blocklist_entries gauge\n"
         "dnsp_blocklist_entries{action=\"deny\"} %zu\n"
         "dnsp_blocklist_entries{action=\"allow\"} %zu\n"
+        "# HELP dnsp_blocklist_generation Generation number of the loaded policy set.\n"
+        "# TYPE dnsp_blocklist_generation gauge\n"
         "dnsp_blocklist_generation %" PRIu64 "\n"
+        "# HELP dnsp_blocklist_memory_bytes Memory used by the loaded policy set.\n"
+        "# TYPE dnsp_blocklist_memory_bytes gauge\n"
         "dnsp_blocklist_memory_bytes %zu\n"
+        "# HELP dnsp_blocklist_age_seconds Seconds since the policy set was loaded.\n"
+        "# TYPE dnsp_blocklist_age_seconds gauge\n"
         "dnsp_blocklist_age_seconds %" PRIu64 "\n"
+        "# HELP dnsp_blocklist_reload_success_total Policy reloads that were applied.\n"
+        "# TYPE dnsp_blocklist_reload_success_total counter\n"
         "dnsp_blocklist_reload_success_total %" PRIu64 "\n"
+        "# HELP dnsp_blocklist_reload_failures_total Policy reloads that were rejected.\n"
+        "# TYPE dnsp_blocklist_reload_failures_total counter\n"
         "dnsp_blocklist_reload_failures_total %" PRIu64 "\n",
-        (unsigned long long)metrics.udp_queries,(unsigned long long)metrics.tcp_queries,
-        metrics.queries_satisfied,metrics.cache_hits,metrics.cache_misses,metrics.udp_queries_coalesced,
-        (unsigned long long)metrics.tcp_accepted,metrics.tcp_rejected_source,metrics.tcp_rejected_capacity,
-        (unsigned long long)metrics.tcp_closed,
-        (unsigned long long)metrics.tcp_keepalive_queries,
-        (unsigned long long)metrics.tcp_pipeline_buffered,
-        (unsigned long long)metrics.tcp_half_closes,
-        (unsigned long long)metrics.tcp_idle_timeouts,
-        (unsigned long long)metrics.tcp_io_timeouts,
-        (unsigned long long)metrics.tcp_cancelled_upstream,
-        (unsigned long long)metrics.upstream_requests,(unsigned long long)metrics.upstream_ok,
-        (unsigned long long)metrics.upstream_failed,(unsigned long long)metrics.upstream_timeouts,
-        primary.requests,backup.requests,primary.replies,backup.replies,primary.failures,backup.failures,
-        (unsigned long long)metrics.invalid_queries,(unsigned long long)metrics.invalid_responses,
-        (unsigned long long)metrics.overload,(unsigned long long)metrics.truncated,
-        (unsigned long long)metrics.requests_new_connections,
-        (unsigned long long)metrics.requests_reused_connections,
-        metrics.easy_handles_reused,
-        (unsigned long long)metrics.http1,(unsigned long long)metrics.http2,
-        (unsigned long long)metrics.http3,(unsigned long long)metrics.socket_callbacks,
-        (unsigned long long)metrics.timer_callbacks,(unsigned long long)metrics.timer_fires,
-        active_count-parallel_backups(),tcp_open_count(),curl_socket_count,
-        policy_blocked_queries,policy_blocked_aliases,
-        domain_policy?domain_policy->deny.count:0,domain_policy?domain_policy->allow.count:0,
-        domain_policy?domain_policy->generation:0,domain_policy?domain_policy->bytes:0,
-        policy_age,policy_reload_ok,policy_reload_failed);
-    if(n<0 || (size_t)n>=sizeof(body)) {close_metric(c);return;}
-    size_t used=(size_t)n;
+        domain_policy?domain_policy->deny.count:0, domain_policy?domain_policy->allow.count:0,
+        domain_policy?domain_policy->generation:0, domain_policy?domain_policy->bytes:0, policy_age,
+        policy_reload_ok, policy_reload_failed);
+    if(n<0 || (size_t)n>=sizeof(body)-used) {close_metric(c);return;}
+    used+=(size_t)n;
     const curl_version_info_data *build=curl_version_info(CURLVERSION_NOW);
     unsigned curl_number=build?build->version_num:0;
     bool h2=build && (build->features&CURL_VERSION_HTTP2),h3=false;
@@ -1958,24 +2228,95 @@ static void metric_response(MetricClient *c) {
     h3=build && (build->features&CURL_VERSION_HTTP3);
 #endif
     int extra=snprintf(body+used,sizeof(body)-used,
+        "# HELP dnsp_build_info Daemon and libcurl version and the built HTTP/2 and HTTP/3 capabilities.\n"
         "# TYPE dnsp_build_info gauge\n"
         "dnsp_build_info{version=\"%s\",libcurl=\"%u.%u.%u\",http2=\"%s\",http3=\"%s\"} 1\n"
+        "# HELP dnsp_upstream_hedges_started_total Parallel backup attempts started by hedging.\n"
         "# TYPE dnsp_upstream_hedges_started_total counter\n"
         "dnsp_upstream_hedges_started_total %" PRIu64 "\n"
+        "# HELP dnsp_upstream_hedges_suppressed_total Hedges not started because of capacity or setup failures.\n"
         "# TYPE dnsp_upstream_hedges_suppressed_total counter\n"
         "dnsp_upstream_hedges_suppressed_total %" PRIu64 "\n"
+        "# HELP dnsp_upstream_hedges_cancelled_total Losing hedge attempts that were cancelled.\n"
         "# TYPE dnsp_upstream_hedges_cancelled_total counter\n"
         "dnsp_upstream_hedges_cancelled_total %" PRIu64 "\n"
+        "# HELP dnsp_upstream_hedge_wins_total Validated replies that won a launched race, by endpoint role.\n"
         "# TYPE dnsp_upstream_hedge_wins_total counter\n"
         "dnsp_upstream_hedge_wins_total{role=\"primary\"} %" PRIu64 "\n"
         "dnsp_upstream_hedge_wins_total{role=\"backup\"} %" PRIu64 "\n"
+        "# HELP dnsp_upstream_hedges_inflight Extra parallel attempts in flight.\n"
         "# TYPE dnsp_upstream_hedges_inflight gauge\n"
-        "dnsp_upstream_hedges_inflight %zu\n",
+        "dnsp_upstream_hedges_inflight %zu\n"
+        "# HELP dnsp_edns_options_stripped_total EDNS options removed from client queries before they reach the upstream, by option.\n"
+        "# TYPE dnsp_edns_options_stripped_total counter\n"
+        "dnsp_edns_options_stripped_total{option=\"ecs\"} %" PRIu64 "\n"
+        "dnsp_edns_options_stripped_total{option=\"cookie\"} %" PRIu64 "\n",
         DNSP_VERSION,(curl_number>>16)&255u,(curl_number>>8)&255u,curl_number&255u,
         h2?"yes":"no",h3?"yes":"no",metrics.hedges_started,metrics.hedges_suppressed,
-        metrics.hedges_cancelled,metrics.hedge_primary_wins,metrics.hedge_backup_wins,parallel_backups());
+        metrics.hedges_cancelled,metrics.hedge_primary_wins,metrics.hedge_backup_wins,parallel_backups(),
+        metrics.edns_ecs_stripped,metrics.edns_cookies_stripped);
     if(extra<0 || (size_t)extra>=sizeof(body)-used) {close_metric(c);return;}
     used+=(size_t)extra;
+    extra=snprintf(body+used,sizeof(body)-used,
+        "# HELP dnsp_client_denied_total Client connections or datagrams refused by --allow-client.\n"
+        "# TYPE dnsp_client_denied_total counter\n"
+        "dnsp_client_denied_total{transport=\"udp\"} %" PRIu64 "\n"
+        "dnsp_client_denied_total{transport=\"tcp\"} %" PRIu64 "\n"
+        "# HELP dnsp_queries_source_limited_total Queries answered SERVFAIL because their source held its share of request slots.\n"
+        "# TYPE dnsp_queries_source_limited_total counter\n"
+        "dnsp_queries_source_limited_total{transport=\"udp\"} %" PRIu64 "\n"
+        "dnsp_queries_source_limited_total{transport=\"tcp\"} %" PRIu64 "\n"
+        "# HELP dnsp_client_acl_networks Configured --allow-client networks; 0 serves every source.\n"
+        "# TYPE dnsp_client_acl_networks gauge\n"
+        "dnsp_client_acl_networks %zu\n"
+        "# HELP dnsp_queries_per_source_capacity Request slots one IPv4 address or IPv6 /64 may hold.\n"
+        "# TYPE dnsp_queries_per_source_capacity gauge\n"
+        "dnsp_queries_per_source_capacity %zu\n"
+        "# HELP dnsp_cache_stale_answers_total Expired cache entries served because the upstream failed (--serve-stale).\n"
+        "# TYPE dnsp_cache_stale_answers_total counter\n"
+        "dnsp_cache_stale_answers_total %" PRIu64 "\n"
+        "# HELP dnsp_cache_stale_window_seconds How long past expiry an entry may be served stale; 0 disables.\n"
+        "# TYPE dnsp_cache_stale_window_seconds gauge\n"
+        "dnsp_cache_stale_window_seconds %" PRIu64 "\n",
+        metrics.client_denied[0],metrics.client_denied[1],metrics.source_limited[0],
+        metrics.source_limited[1],allow_net_count,source_inflight_limit,
+        metrics.cache_stale_served,serve_stale_ms/1000u);
+    if(extra<0 || (size_t)extra>=sizeof(body)-used) {close_metric(c);return;}
+    used+=(size_t)extra;
+    extra=snprintf(body+used,sizeof(body)-used,
+        "# HELP dnsp_upstream_failovers_total Queries retried on the backup upstream after the primary failed, by cause.\n"
+        "# TYPE dnsp_upstream_failovers_total counter\n"
+        "dnsp_upstream_failovers_total{reason=\"%s\"} %" PRIu64 "\n"
+        "dnsp_upstream_failovers_total{reason=\"%s\"} %" PRIu64 "\n"
+        "dnsp_upstream_failovers_total{reason=\"%s\"} %" PRIu64 "\n",
+        failover_labels[0],metrics.failovers[0],failover_labels[1],metrics.failovers[1],
+        failover_labels[2],metrics.failovers[2]);
+    if(extra<0 || (size_t)extra>=sizeof(body)-used) {close_metric(c);return;}
+    used+=(size_t)extra;
+    extra=snprintf(body+used,sizeof(body)-used,
+        "# HELP dnsp_cache_lookups_total Lookups of cacheable queries, by question type and result.\n"
+        "# TYPE dnsp_cache_lookups_total counter\n");
+    if(extra<0 || (size_t)extra>=sizeof(body)-used) {close_metric(c);return;}
+    used+=(size_t)extra;
+    for(size_t i=0;i<CACHE_QTYPES;i++)
+        for(int hit=0;hit<2;hit++) {
+            extra=snprintf(body+used,sizeof(body)-used,
+                "dnsp_cache_lookups_total{qtype=\"%s\",result=\"%s\"} %" PRIu64 "\n",
+                cache_qtype_labels[i],hit?"hit":"miss",metrics.cache_lookups[i][hit]);
+            if(extra<0 || (size_t)extra>=sizeof(body)-used) {close_metric(c);return;}
+            used+=(size_t)extra;
+        }
+    extra=snprintf(body+used,sizeof(body)-used,
+        "# HELP dnsp_cache_evictions_total Live or servable cache entries replaced to make room, by evicted question type.\n"
+        "# TYPE dnsp_cache_evictions_total counter\n");
+    if(extra<0 || (size_t)extra>=sizeof(body)-used) {close_metric(c);return;}
+    used+=(size_t)extra;
+    for(size_t i=0;i<CACHE_QTYPES;i++) {
+        extra=snprintf(body+used,sizeof(body)-used,"dnsp_cache_evictions_total{qtype=\"%s\"} %" PRIu64 "\n",
+                       cache_qtype_labels[i],metrics.cache_evictions[i]);
+        if(extra<0 || (size_t)extra>=sizeof(body)-used) {close_metric(c);return;}
+        used+=(size_t)extra;
+    }
     extra=snprintf(body+used,sizeof(body)-used,
         "# HELP dnsp_client_responses_total DNS replies fully written to clients, by wire response code.\n"
         "# TYPE dnsp_client_responses_total counter\n");
@@ -2081,6 +2422,7 @@ static void accept_tcp(dnsp_socket_t server,bool is_metrics) {
         dnsp_socket_t fd=accept(server,(struct sockaddr*)&peer,&peer_len);
         if(fd==DNSP_BAD_SOCKET) break;
         if(nonblock(fd)<0) {dnsp_close(fd);continue;}
+        if(!is_metrics && !client_allowed(&peer)) {metrics.client_denied[1]++;dnsp_close(fd);continue;}
         if(is_metrics) {
             size_t j=0;while(j<MAX_METRICS_CLIENTS && metric_clients[j].fd!=DNSP_BAD_SOCKET) j++;
             if(j==MAX_METRICS_CLIENTS) dnsp_close(fd);
@@ -2226,15 +2568,20 @@ static void usage(FILE *stream,const char *program) {
             "  --bootstrap-address IP      Numeric IP or comma-separated list for the HTTPS upstream\n"
             "  --doh-zero-id                Use DNS ID 0 for eligible HTTPS requests (opt-in)\n"
             "  --edns-padding               Pad eligible upstream HTTPS DNS queries to 128-byte blocks\n"
+            "  --forward-ecs                Forward client EDNS Client Subnet options (stripped by default)\n"
             "  --ca-file PEM                CA bundle for upstream TLS verification\n"
             "  --upstream-http MODE          auto (default) or prefer-h3 (HTTPS with fallback)\n"
             "  --max-host-connections N     Upstream connections, 1..16 (default 8)\n"
+            "  --allow-client CIDR          Serve only these client networks (repeatable, default all)\n"
+            "  --max-inflight-per-source N  Request slots per IPv4 address or IPv6 /64, 1..%d (default %d)\n"
             "  --tcp-max-per-source N       TCP connections per IPv4 address or IPv6 /64, 1..%d (default %d)\n"
             "  --tcp-idle-ms MS             Idle TCP session, %d..%d (default %d)\n"
             "  --tcp-io-ms MS               TCP frame read/write deadline, %d..%d (default %d)\n"
             "  --doh-connect-ms MS          Upstream connection deadline, %d..%d (default %d)\n"
             "  --doh-timeout-ms MS          Total upstream deadline, %d..%d (default %d)\n"
             "  --cache-entries N            In-memory DNS cache slots, 0..%d (default disabled)\n"
+            "  --serve-stale SECONDS        Answer from an expired cache entry for up to this long when the\n"
+            "                               upstream fails, 0..%d (default 0 = never; needs --cache-entries)\n"
             "  --blocklist FILE             Domain/hosts denylist; repeat up to 64 total files\n"
             "  --allowlist FILE             Domain/hosts exceptions; repeatable\n"
             "  --block-response MODE        refused (default), nxdomain, nodata or null\n"
@@ -2243,10 +2590,11 @@ static void usage(FILE *stream,const char *program) {
             "  --udp-reply-max BYTES        UDP reply cap, 512..%d (default %d)\n"
             "  -V, --version                Show DNSProxy version and libcurl capabilities\n"
             "  -h, --help                   Show this help\n",
-            program,MAX_CLIENTS,TCP_MAX_PER_SOURCE,MIN_TIMEOUT_MS,MAX_TCP_TIMEOUT_MS,TCP_IDLE_MS,
+            program,MAX_ACTIVE,MAX_ACTIVE*3/4,MAX_CLIENTS,TCP_MAX_PER_SOURCE,MIN_TIMEOUT_MS,MAX_TCP_TIMEOUT_MS,TCP_IDLE_MS,
             MIN_TIMEOUT_MS,MAX_TCP_TIMEOUT_MS,TCP_IO_MS,
             MIN_TIMEOUT_MS,MAX_DOH_TIMEOUT_MS,DOH_CONNECT_MS,
-            MIN_TIMEOUT_MS,MAX_DOH_TIMEOUT_MS,DOH_TIMEOUT_MS,CACHE_MAX_ENTRIES,UDP_REPLY_MAX,UDP_REPLY_DEFAULT);
+            MIN_TIMEOUT_MS,MAX_DOH_TIMEOUT_MS,DOH_TIMEOUT_MS,CACHE_MAX_ENTRIES,CACHE_STALE_MAX_SECONDS,
+            UDP_REPLY_MAX,UDP_REPLY_DEFAULT);
 }
 static int dnsp_run(int argc,char **argv) {
     const char *bindips[MAX_LISTENERS]={"127.0.0.1"},*bootstrap_address=NULL;
@@ -2283,6 +2631,7 @@ static int dnsp_run(int argc,char **argv) {
         else if(!strcmp(argv[i],"-m") && i+1<argc) metrics_port=(int)parse_range(argv[++i],1,65535);
         else if(!strcmp(argv[i],"--ca-file") && i+1<argc) ca_file=argv[++i];
         else if(!strcmp(argv[i],"--edns-padding")) edns_padding=true;
+        else if(!strcmp(argv[i],"--forward-ecs")) forward_ecs=true;
         else if(!strcmp(argv[i],"--doh-zero-id")) doh_zero_id=true;
         else if((!strcmp(argv[i],"--blocklist") || !strcmp(argv[i],"--allowlist")) && i+1<argc) {
             bool allow=!strcmp(argv[i],"--allowlist");
@@ -2328,6 +2677,23 @@ static int dnsp_run(int argc,char **argv) {
         }
         else if(!strcmp(argv[i],"--max-host-connections") && i+1<argc)
             max_host_connections=(int)parse_range(argv[++i],1,16);
+        else if(!strcmp(argv[i],"--allow-client") && i+1<argc) {
+            const char *text=argv[++i];
+            if(allow_net_count==MAX_ALLOW_CLIENTS) {
+                fprintf(stderr,"too many --allow-client networks (maximum %d)\n",MAX_ALLOW_CLIENTS);
+                return 2;
+            }
+            if(!parse_client_net(text,&allow_nets[allow_net_count])) {
+                fprintf(stderr,"invalid --allow-client (use ADDRESS or ADDRESS/PREFIX)\n");
+                return 2;
+            }
+            allow_net_count++;
+        }
+        else if(!strcmp(argv[i],"--max-inflight-per-source") && i+1<argc) {
+            long value=parse_range(argv[++i],1,MAX_ACTIVE);
+            if(value<0) {fprintf(stderr,"invalid --max-inflight-per-source (1..%d)\n",MAX_ACTIVE);return 2;}
+            source_inflight_limit=(size_t)value;
+        }
         else if(!strcmp(argv[i],"--tcp-max-per-source") && i+1<argc) {
             long value=parse_range(argv[++i],1,MAX_CLIENTS);
             if(value<0) {fprintf(stderr,"invalid --tcp-max-per-source (1..%d)\n",MAX_CLIENTS);return 2;}
@@ -2343,7 +2709,15 @@ static int dnsp_run(int argc,char **argv) {
             if(value<0) {fprintf(stderr,"invalid --cache-entries (0..%d)\n",CACHE_MAX_ENTRIES);return 2;}
             cache_entries=(size_t)value;
         }
+        else if(!strcmp(argv[i],"--serve-stale") && i+1<argc) {
+            long value=parse_range(argv[++i],0,CACHE_STALE_MAX_SECONDS);
+            if(value<0) {fprintf(stderr,"invalid --serve-stale (0..%d seconds)\n",CACHE_STALE_MAX_SECONDS);return 2;}
+            serve_stale_ms=(uint64_t)value*1000u;
+        }
         else {usage(stderr,argv[0]);return 2;}
+    }
+    if(serve_stale_ms && !cache_entries) {
+        fprintf(stderr,"--serve-stale requires --cache-entries\n");return 2;
     }
     if(!bind_count) bind_count=1;
     if(!has_deny && (policy_config.count || check_policy || policy_options)) {

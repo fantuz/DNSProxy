@@ -66,6 +66,11 @@ def arguments(argv=None):
         "--paused", action="store_true", help="Start with on-demand sampling"
     )
     parser.add_argument("--no-chart", action="store_true", help="Hide activity chart")
+    parser.add_argument(
+        "--windowed",
+        action="store_true",
+        help="Open at the default size instead of maximized",
+    )
     options = parser.parse_args(argv)
     if options.pid is not None and options.pid <= 0:
         parser.error("--pid must be positive")
@@ -184,31 +189,71 @@ def build_application(options):
                 getattr(root, "set_margin_" + side)(16)
             self.set_child(root)
 
-            toolbar = Gtk.Box(spacing=12)
+            self.action_strip = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            self.action_strip.add_css_class("info-panel")
+            root.append(self.action_strip)
             self.status = self.label("Connecting…", "title-3")
             self.status.set_wrap(True)
-            self.status.set_hexpand(True)
-            toolbar.append(self.status)
+            self.action_strip.append(self.status)
+
+            command_groups = Gtk.FlowBox(
+                min_children_per_line=1,
+                max_children_per_line=2,
+                column_spacing=16,
+                row_spacing=4,
+                selection_mode=Gtk.SelectionMode.NONE,
+                activate_on_single_click=False,
+                halign=Gtk.Align.START,
+            )
+            self.action_strip.append(command_groups)
+            monitoring_commands, resolver_commands = (
+                self.add_command_group(command_groups, title)
+                for title in ("Monitor", "GUI-owned resolver")
+            )
             self.pause = Gtk.ToggleButton(label="Pause")
             self.pause.set_tooltip_text(
                 "Pause automatic sampling; Refresh now still takes one sample"
             )
             self.pause.connect("toggled", self.pause_changed)
-            toolbar.append(self.pause)
+            monitoring_commands.append(self.pause)
             self.refresh = Gtk.Button(label="Refresh now")
             self.refresh.connect("clicked", lambda *_: self.request_sample(force=True))
-            toolbar.append(self.refresh)
+            monitoring_commands.append(self.refresh)
             self.options_button = Gtk.Button(label="Resolver options…")
             self.options_button.connect("clicked", self.open_settings)
-            toolbar.append(self.options_button)
-            connection = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-            connection.add_css_class("info-panel")
-            self.connection_panel = connection
-            connection.append(toolbar)
-            root.append(connection)
+            resolver_commands.append(self.options_button)
+            self.start_button = Gtk.Button(label="Start resolver")
+            self.start_button.add_css_class("suggested-action")
+            self.start_button.set_tooltip_text(
+                "Start a separate resolver owned by this window"
+            )
+            self.start_button.set_sensitive(not options.demo)
+            self.start_button.connect("clicked", self.start_resolver)
+            resolver_commands.append(self.start_button)
+            self.stop_button = Gtk.Button(label="Stop launched resolver")
+            self.stop_button.set_sensitive(False)
+            self.stop_button.connect("clicked", self.stop_resolver)
+            resolver_commands.append(self.stop_button)
+            self.launch_status = self.label(
+                "Demo mode · resolver launch is disabled"
+                if options.demo
+                else "Ready · options apply to the next GUI-owned resolver",
+                "dim-label",
+            )
+            self.launch_status.set_wrap(True)
+            self.action_strip.append(self.launch_status)
             self.detail = self.label("Detecting local DNSProxy")
             self.detail.set_wrap(True)
-            connection.append(self.detail)
+            self.action_strip.append(self.detail)
+
+            self.connection_expander = Gtk.Expander(label="Monitoring connection")
+            self.connection_expander.set_expanded(options.metrics_port is not None)
+            self.connection_expander.set_visible(not options.demo)
+            self.action_strip.append(self.connection_expander)
+            connection = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            connection.set_margin_top(6)
+            self.connection_panel = connection
+            self.connection_expander.set_child(connection)
             picker = Gtk.Box(spacing=12)
             picker.append(self.label("Resolver instance"))
             self.instance_selector = Gtk.DropDown.new_from_strings(
@@ -229,7 +274,7 @@ def build_application(options):
             self.metrics_entry.set_placeholder_text("Automatic, or 9090")
             self.metrics_entry.set_text(str(options.metrics_port or ""))
             self.metrics_entry.set_tooltip_text(
-                "Read only 127.0.0.1:PORT/metrics. Enable loopback metrics on an existing service explicitly, or start a separate resolver below."
+                "Read only 127.0.0.1:PORT/metrics. Enable loopback metrics on an existing service explicitly, or use Start resolver."
             )
             endpoint.append(self.metrics_entry)
             self.connect_button = Gtk.Button(label="Connect")
@@ -243,12 +288,12 @@ def build_application(options):
             endpoint.append(self.disconnect_button)
             connection.append(endpoint)
             if options.demo:
-                connection.append(
-                    self.label(
-                        "DEMO · All values are synthetic. No DNS requests or listeners are created.",
-                        "warning",
-                    )
+                warning = self.label(
+                    "DEMO · All values are synthetic. No DNS requests or listeners are created.",
+                    "warning",
                 )
+                warning.set_wrap(True)
+                self.action_strip.append(warning)
 
             notebook = Gtk.Notebook()
             notebook.set_scrollable(True)
@@ -494,6 +539,7 @@ def build_application(options):
             self.freshness = self.label(
                 "Sampling every " + str(self.interval) + " s · Read only", "dim-label"
             )
+            self.freshness.set_wrap(True)
             root.append(self.freshness)
             self.connect("close-request", self.close_monitor)
             self.connect("unmap", self.reset_baseline)
@@ -503,6 +549,22 @@ def build_application(options):
             self.chart_scale.set_visible(not options.no_chart)
             self.latency_panel.set_visible(not options.no_chart)
             self.tick_id = GLib.timeout_add(50, self.tick)
+
+        def add_command_group(self, flow, title):
+            group = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            group.append(self.label(title, "dim-label"))
+            commands = Gtk.FlowBox(
+                min_children_per_line=1,
+                max_children_per_line=3,
+                column_spacing=6,
+                row_spacing=2,
+                selection_mode=Gtk.SelectionMode.NONE,
+                activate_on_single_click=False,
+                halign=Gtk.Align.START,
+            )
+            group.append(commands)
+            flow.append(group)
+            return commands
 
         @staticmethod
         def label(text, css=None):
@@ -900,37 +962,9 @@ def build_application(options):
             )
             note.set_wrap(True)
             page.append(note)
-            buttons = Gtk.FlowBox(
-                min_children_per_line=1,
-                max_children_per_line=4,
-                column_spacing=8,
-                row_spacing=4,
-                selection_mode=Gtk.SelectionMode.NONE,
-                activate_on_single_click=False,
-                halign=Gtk.Align.START,
-            )
-            for title, handler in (
-                ("Resolver options…", self.open_settings),
-                ("Preview command", self.preview_launch),
-                ("Start resolver", self.start_resolver),
-                ("Stop launched resolver", self.stop_resolver),
-            ):
-                button = Gtk.Button(label=title)
-                button.connect("clicked", handler)
-                buttons.append(button)
-                if title.startswith("Stop"):
-                    self.stop_button = button
-                    button.set_sensitive(False)
-                if title.startswith("Start"):
-                    self.start_button = button
-                    button.add_css_class("suggested-action")
-                    button.set_sensitive(not options.demo)
-            page.append(buttons)
-            self.launch_status = self.label(
-                "Ready · options apply to the next GUI-owned resolver"
-            )
-            self.launch_status.set_wrap(True)
-            page.append(self.launch_status)
+            preview = Gtk.Button(label="Preview command", halign=Gtk.Align.START)
+            preview.connect("clicked", self.preview_launch)
+            page.append(preview)
             self.launch_summary = self.label("")
             self.launch_summary.set_wrap(True)
             page.append(self.launch_summary)
@@ -1926,9 +1960,12 @@ def build_application(options):
             self.window = None
 
         def do_activate(self):
-            if self.window is None:
+            first_open = self.window is None
+            if first_open:
                 self.window = Window(self)
             self.window.present()
+            if first_open and not options.windowed:
+                self.window.maximize()
             self.window.refresh.grab_focus()
 
     return Application()

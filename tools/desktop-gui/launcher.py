@@ -125,14 +125,19 @@ class ResolverConfig:
     blocklist_reload_ms: str = "5000"
     max_host_connections: str = "8"
     tcp_max_per_source: str = "32"
+    max_inflight_per_source: str = "96"
     tcp_idle_ms: str = "15000"
     tcp_io_ms: str = "15000"
     doh_connect_ms: str = "1500"
     doh_timeout_ms: str = "3000"
     udp_reply_max: str = "1232"
+    allow_clients: str = ""
+    serve_stale_seconds: str = "3600"
     cache: bool = True
     metrics: bool = True
     padding: bool = False
+    forward_ecs: bool = False
+    serve_stale: bool = False
     zero_doh_id: bool = False
     http3: bool = False
     backup_enabled: bool = False
@@ -207,10 +212,19 @@ class ResolverConfig:
                 "--cache-entries",
                 integer(self.cache_entries, 1, 1024, "Cache entries"),
             ]
+        if self.serve_stale:
+            if not self.cache:
+                raise ValueError("Serving stale answers requires the answer cache")
+            command += [
+                "--serve-stale",
+                integer(self.serve_stale_seconds, 1, 259200, "Stale answer window (s)"),
+            ]
         if self.zero_doh_id:
             command += ["--doh-zero-id"]
         if self.padding:
             command += ["--edns-padding"]
+        if self.forward_ecs:
+            command += ["--forward-ecs"]
         if self.http3:
             command += ["--upstream-http=prefer-h3"]
         if self.backup_enabled:
@@ -244,6 +258,13 @@ class ResolverConfig:
                 1,
                 128,
                 "TCP connections per source",
+            ),
+            (
+                "--max-inflight-per-source",
+                self.max_inflight_per_source,
+                1,
+                128,
+                "Request slots per source",
             ),
             ("--tcp-idle-ms", self.tcp_idle_ms, 100, 600000, "TCP idle timeout (ms)"),
             (
@@ -288,6 +309,20 @@ class ResolverConfig:
             if int(delay) >= int(self.doh_timeout_ms):
                 raise ValueError("Hedge delay must be below the DoH total deadline")
             command += ["--upstream-hedge-ms", delay]
+        networks = [
+            value.strip()
+            for value in re.split(r"[,\n]", self.allow_clients)
+            if value.strip()
+        ]
+        if len(networks) > 64:
+            raise ValueError("Choose at most 64 client networks")
+        for network in networks:
+            if not re.fullmatch(r"[0-9A-Fa-f:.]+(/[0-9]{1,3})?", network):
+                raise ValueError(
+                    "Client networks are numeric ADDRESS or ADDRESS/PREFIX values"
+                )
+            ipaddress.ip_network(network, strict=False)
+            command += ["--allow-client", network]
         if self.filtering or check_blocklists:
             deny = [
                 value.strip() for value in self.blocklist.splitlines() if value.strip()

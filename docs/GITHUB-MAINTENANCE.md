@@ -83,13 +83,31 @@ passed both arm64 Homebrew formula checks.
 [Re-running workflows and jobs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs) ·
 [Capacity issue #123](https://github.com/fantuz/DNSProxy/issues/123)
 
+## Intel desktop runtime pin
+
+Current Homebrew builds no Intel bottles for GTK 4 and PyGObject. A plain
+`brew install gtk4 pygobject3` on `macos-15-intel` would compile dozens of
+formulae and outlive the job. On Intel, the native macOS and Homebrew workflows
+therefore run [`scripts/homebrew-intel-runtime.py`](../scripts/homebrew-intel-runtime.py).
+It checks out homebrew-core at one immutable commit, requires the exact `gtk4`
+and `pygobject3` versions and Sonoma bottle checksums, forces bottle installation
+and confirms that both were poured. The formula under test is still built from
+source and tested first, and Apple Silicon still installs the current formulae.
+
+The pin freezes CI, not users: installation instructions are unchanged and it
+does not mean current Homebrew supports Intel Macs. To refresh it, choose a
+homebrew-core commit whose formulae still carry a Sonoma bottle, update the
+commit, versions and checksums in the script together, and run
+`python3 tests/test_homebrew_intel_runtime.py`. Remove the pin when Intel runners
+are no longer tested.
+
 ## Controls as the project grows
 
 | Scale | What to check | Where the maintainer acts |
 | --- | --- | --- |
 | Individual maintainer | Verify account 2FA and recovery access. Check that secret scanning, push protection and Dependabot alerts are enabled for this repository. These settings require an authenticated settings review. | Account **Password and authentication**, repository **Settings → Security** |
 | Several maintainers | Assign named owners for the resolver, packaging and release workflows. Once a second reviewer is available, add a PR review rule and require code-owner approval on sensitive paths. Test the release workflow against the ruleset. | [CODEOWNERS and review rules](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners) |
-| Wider binary and container distribution | The v4.11.1 release ships SHA-256 checksums. The release API reports it as mutable. The OCI build disables provenance and SBOM output. Add verifiable attestations for release files and the published image digest, then test immutable publication, retry and verification before enabling it for the next release. | [Release](https://github.com/fantuz/DNSProxy/releases/tag/v4.11.1-modern) · [OCI build](../.github/workflows/dnsp-modern-container.yml) · [Artifact attestations](https://docs.github.com/en/actions/concepts/security/artifact-attestations) · [Immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) |
+| Wider binary and container distribution | Releases such as v4.14.0 ship SHA-256 checksums (`SHA256SUMS`). The release API still reports them as mutable (`immutable: false`). The OCI build disables provenance and SBOM output. Add verifiable attestations for release files and the published image digest, then test immutable publication, retry and verification before enabling it for the next release. | [Release](https://github.com/fantuz/DNSProxy/releases/tag/v4.14.0-modern) · [OCI build](../.github/workflows/dnsp-modern-container.yml) · [Artifact attestations](https://docs.github.com/en/actions/concepts/security/artifact-attestations) · [Immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) |
 
 After a release upload, the publishing job verifies GitHub’s recorded SHA-256
 for every package and for the published checksum manifest. For a new release

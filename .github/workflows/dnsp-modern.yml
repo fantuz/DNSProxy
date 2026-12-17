@@ -97,6 +97,7 @@ jobs:
           python3 tests/test_gui_macos_launcher.py -v
           python3 tests/test_homebrew_pin.py -v
           python3 tests/test_homebrew_reconcile.py -v
+          python3 tests/test_homebrew_intel_runtime.py -v
           python3 tests/test_windows_gui_bundle.py -v
           python3 tests/test_gui_bootstrap.py -v
       - name: Select checks for the proposed merge
@@ -125,8 +126,9 @@ jobs:
           check_paths windows "${common[@]}" bench/ tests/ packaging/windows/ docs/WINDOWS.md \
             scripts/build-windows.sh scripts/build-windows-installer.ps1 scripts/bundle-windows.py scripts/build-windows-gui-bundle.py packaging/windows/gui-bootstrap.py tools/desktop-gui/ scripts/run-windows-tests.py ci/ scripts/update-blocklist.py docs/BLOCKLISTS.md .github/workflows/dnsp-modern-windows.yml .github/workflows/dnsp-windows-gui.yml
           check_paths macos "${common[@]}" bench/ tests/ packaging/macos/ docs/MACOS.md \
-            scripts/build-macos.sh scripts/measure-macos-build.py tools/desktop-gui/ scripts/update-blocklist.py docs/BLOCKLISTS.md docs/MACOS-GUI.md docs/DESKTOP-GUI.md .github/workflows/dnsp-modern-macos.yml
-          check_paths homebrew Formula/ scripts/homebrew-pin.py tests/test_homebrew_pin.py tests/test_homebrew_reconcile.py scripts/build-macos.sh \
+            scripts/build-macos.sh scripts/measure-macos-build.py tools/desktop-gui/ scripts/update-blocklist.py docs/BLOCKLISTS.md docs/MACOS-GUI.md docs/DESKTOP-GUI.md scripts/homebrew-intel-runtime.py .github/workflows/dnsp-modern-macos.yml
+          check_paths homebrew Formula/ scripts/homebrew-pin.py tests/test_homebrew_pin.py tests/test_homebrew_reconcile.py \
+            scripts/homebrew-intel-runtime.py tests/test_homebrew_intel_runtime.py scripts/build-macos.sh \
             packaging/macos/ tools/desktop-gui/ VERSION docs/MACOS.md .github/workflows/dnsp-modern-homebrew.yml
           check_paths measure_macos scripts/build-macos.sh scripts/measure-macos-build.py .github/workflows/dnsp-modern-macos.yml
           check_paths gui "${ubuntu_common[@]}" packaging/gui/ scripts/build-gui-deb.sh scripts/test-gui-package.py tools/desktop-gui/ tools/linux-gui/ 'tests/test_gui_*.py' \

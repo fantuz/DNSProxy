@@ -169,6 +169,10 @@ class SettingsTests(unittest.TestCase):
                 allowlist=str(policy),
                 ca_file=str(ca_file),
                 padding=True,
+                forward_ecs=True,
+                serve_stale=True,
+                allow_clients="192.0.2.0/24\n2001:db8::/32",
+                max_inflight_per_source="64",
                 zero_doh_id=True,
                 bootstrap="192.0.2.1, 2001:db8::1",
                 http3=True,
@@ -186,6 +190,8 @@ class SettingsTests(unittest.TestCase):
             for option, value in (
                 ("--max-host-connections", 8),
                 ("--tcp-max-per-source", 32),
+                ("--max-inflight-per-source", 64),
+                ("--serve-stale", 3600),
                 ("--tcp-idle-ms", 15000),
                 ("--tcp-io-ms", 15000),
                 ("--doh-connect-ms", 1500),
@@ -194,6 +200,10 @@ class SettingsTests(unittest.TestCase):
                 ("--udp-reply-max", 1232),
             ):
                 self.assertEqual(parsed.number(option), value)
+            self.assertEqual(
+                parsed.values["--allow-client"], ("192.0.2.0/24", "2001:db8::/32")
+            )
+            self.assertEqual(parsed.values["--forward-ecs"], ("on",))
 
     def test_cli_bounds_and_interdependent_deadlines_reject_invalid_drafts(self):
         invalid = (
@@ -201,6 +211,19 @@ class SettingsTests(unittest.TestCase):
             {"listen": "\n".join(["::1"] * 9)},
             {"max_host_connections": "17"},
             {"tcp_max_per_source": "129"},
+            {"max_inflight_per_source": "0"},
+            {"max_inflight_per_source": "129"},
+            {"max_inflight_per_source": "٩٦"},
+            {"serve_stale": True, "serve_stale_seconds": "0"},
+            {"serve_stale": True, "serve_stale_seconds": "259201"},
+            {"serve_stale": True, "cache": False},
+            {"allow_clients": "localhost"},
+            {"allow_clients": "192.0.2.0/33"},
+            {"allow_clients": "2001:db8::/129"},
+            {"allow_clients": "192.0.2.0/255.255.255.0"},
+            {"allow_clients": "fe80::1%eth0"},
+            {"allow_clients": "192.0.2.1; echo bad"},
+            {"allow_clients": "\n".join(f"10.0.{n}.0/24" for n in range(65))},
             {"tcp_idle_ms": "99"},
             {"tcp_io_ms": "600001"},
             {"doh_connect_ms": "99"},
@@ -221,6 +244,45 @@ class SettingsTests(unittest.TestCase):
             with self.subTest(values=values), self.assertRaises(ValueError):
                 replace(original, **values).argv()
         self.assertEqual(original, ResolverConfig())
+
+    def test_client_access_and_stale_options_round_trip_through_editor(self):
+        base = ResolverConfig()
+        default = parse_invocation(base.argv())
+        for option in ("--allow-client", "--serve-stale", "--forward-ecs"):
+            self.assertNotIn(option, default.explicit)
+        self.assertEqual(default.number("--max-inflight-per-source"), 96)
+        toggles = default.toggles()
+        self.assertFalse(toggles["Client allow-list"])
+        self.assertFalse(toggles["Serve stale answers"])
+        self.assertFalse(toggles["Forward client subnet (ECS)"])
+        texts, displayed, checks = editor_values(base)
+        texts["allow_clients"] = "127.0.0.0/8, ::1\n192.0.2.7"
+        texts["serve_stale_seconds"] = "120"
+        texts["max_inflight_per_source"] = "8"
+        checks["serve_stale"] = checks["forward_ecs"] = True
+        updated = edited_config(base, texts, displayed, checks)
+        parsed = parse_invocation(updated.argv())
+        self.assertFalse(parsed.unknown)
+        self.assertEqual(
+            parsed.values["--allow-client"], ("127.0.0.0/8", "::1", "192.0.2.7")
+        )
+        self.assertEqual(parsed.number("--serve-stale"), 120)
+        self.assertEqual(parsed.number("--max-inflight-per-source"), 8)
+        toggles = parsed.toggles()
+        self.assertTrue(toggles["Client allow-list"])
+        self.assertTrue(toggles["Serve stale answers"])
+        self.assertTrue(toggles["Forward client subnet (ECS)"])
+        # Clearing the list and the switches removes the options and keeps values.
+        texts, displayed, checks = editor_values(updated)
+        texts["allow_clients"] = ""
+        checks["serve_stale"] = checks["forward_ecs"] = False
+        cleared = edited_config(updated, texts, displayed, checks)
+        command = cleared.argv()
+        for option in ("--allow-client", "--serve-stale", "--forward-ecs"):
+            self.assertNotIn(option, command)
+        self.assertEqual(cleared.serve_stale_seconds, "120")
+        # A saved window is irrelevant while the cache is off and the switch is off.
+        self.assertNotIn("--serve-stale", replace(cleared, cache=False).argv())
 
     def test_failover_share_round_trips_through_editor_and_monitor(self):
         base = ResolverConfig(backup_enabled=True)

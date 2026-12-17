@@ -22,7 +22,8 @@ is retained for compatibility with existing download automation.
 Download **SHA256SUMS** from the same release as the ZIP. Check the ZIP's hash against its entry in `SHA256SUMS`:
 
 ```powershell
-Get-FileHash .\dnsp-modern-4.0.3-windows-amd64-poc.zip -Algorithm SHA256
+# Replace VERSION with the release you downloaded, for example 4.14.0.
+Get-FileHash .\dnsp-modern-VERSION-windows-amd64-poc.zip -Algorithm SHA256
 ```
 
 For a source snapshot, open a successful **DNSProxy modern - test and package**

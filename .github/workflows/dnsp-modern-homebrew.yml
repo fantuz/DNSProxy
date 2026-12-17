@@ -170,7 +170,13 @@ jobs:
         # runners are available when Apple Silicon capacity is not.
         if: matrix.source == 'pinned' && matrix.arch == 'x86_64'
         run: brew audit --strict --formula "$FORMULA"
+      - name: Install the pinned Intel desktop runtime
+        # Current Homebrew publishes no Intel bottles for GTK 4 and PyGObject. The formula
+        # under test is already built and tested above; only this optional runtime is frozen.
+        if: matrix.arch == 'x86_64'
+        run: python3 scripts/homebrew-intel-runtime.py install --github-env
       - name: Install the optional desktop runtime
+        if: matrix.arch != 'x86_64'
         run: brew install gtk4 pygobject3
       - name: Open the installed app and terminal launcher without changing the seal
         env:
