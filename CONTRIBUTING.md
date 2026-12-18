@@ -1,5 +1,9 @@
 # Contributing to DNSProxy
 
+Start with the [engineering agreement](docs/development-practices.md) for DNS
+correctness, transport privacy and resolver resource limits. Coding agents also
+read [AGENTS.md](AGENTS.md).
+
 DNSProxy forwards local DNS requests to a DoH upstream. Work on the supported
 C resolver starts from `master`. Open a branch and pull request for changes.
 For packaging or desktop changes, identify the operating systems and

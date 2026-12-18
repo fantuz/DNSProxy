@@ -1,0 +1,66 @@
+name: Engineering guidance
+
+on:
+  pull_request:
+    paths:
+      - 'AGENTS.md'
+      - 'CLAUDE.md'
+      - 'CONTRIBUTING.md'
+      - '.github/copilot-instructions.md'
+      - '.github/PULL_REQUEST_TEMPLATE.md'
+      - 'docs/development-practices.md'
+      - '.github/workflows/practice-links.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  guidance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check contributor, agent and review entry points
+        shell: bash
+        run: |
+          python3 -I - <<'PY'
+          import posixpath
+          import re
+          import subprocess
+          from pathlib import Path
+
+          tracked = set(subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0"))
+          guide = "docs/development-practices.md"
+          required = {
+              "AGENTS.md": [guide, "CONTRIBUTING.md", "SECURITY.md"],
+              "CLAUDE.md": ["@AGENTS.md"],
+              ".github/copilot-instructions.md": ["AGENTS.md", guide],
+              "CONTRIBUTING.md": [guide],
+              ".github/PULL_REQUEST_TEMPLATE.md": [guide, "Resolver and transport evidence"],
+              guide: ["## Project profile", "## Checks for this project", "## Evidence and delivery"],
+          }
+          errors = []
+          for name, markers in required.items():
+              file = Path(name)
+              if name not in tracked or not file.is_file() or file.is_symlink():
+                  errors.append(f"{name} must be a tracked regular file")
+                  continue
+              body = file.read_text(encoding="utf-8")
+              for marker in markers:
+                  if marker not in body:
+                      errors.append(f"{name} is missing {marker}")
+              if name not in (guide, "AGENTS.md", ".github/copilot-instructions.md"):
+                  continue
+              for url in re.findall(r"\]\(([^)\s]+)\)", body):
+                  if url.startswith(("https://", "#")):
+                      continue
+                  target = posixpath.normpath(posixpath.join(posixpath.dirname(name), url.split("#")[0]))
+                  if target not in tracked and not any(p.startswith(target + "/") for p in tracked):
+                      errors.append(f"{name} links to missing path {target}")
+          if errors:
+              raise SystemExit("\n".join(errors))
+          print("Engineering guidance and local references verified")
+          PY
