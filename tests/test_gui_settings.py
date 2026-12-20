@@ -438,9 +438,11 @@ class AppearanceTests(unittest.TestCase):
                 appearance.config_directory({}, "linux"),
                 home / ".config" / "dnsproxy",
             )
+            # Python 3.13 on Windows no longer treats "/xdg" as absolute.
+            xdg = os.path.abspath(os.sep + "xdg")
             self.assertEqual(
-                appearance.config_directory({"XDG_CONFIG_HOME": "/xdg"}, "linux"),
-                Path("/xdg") / "dnsproxy",
+                appearance.config_directory({"XDG_CONFIG_HOME": xdg}, "linux"),
+                Path(xdg) / "dnsproxy",
             )
             # A relative XDG path is ignored, as the specification requires.
             self.assertEqual(
