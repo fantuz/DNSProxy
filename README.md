@@ -739,6 +739,7 @@ before supplying a replacement. See
 
 ## Packages and releases
 
+The [4.15.0 release notes](docs/releases/4.15.0.md) cover the dark, light and system appearance, state pill and refreshed charts of the desktop monitor.
 The [4.14.0 release notes](docs/releases/4.14.0.md) cover EDNS client-subnet and cookie stripping, a client allow-list with a per-source request-slot share, opt-in serve-stale, cache and failover metrics, and persistent desktop Start/Stop controls.
 The [4.13.4 release notes](docs/releases/4.13.4.md) cover multiple HTTPS bootstrap addresses, in-flight UDP HTTPS/SVCB coalescing, and opt-in DoH transaction-ID normalization.
 The [4.13.3 release notes](docs/releases/4.13.3.md) cover upstream timing and failover improvements.

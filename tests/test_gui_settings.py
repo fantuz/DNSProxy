@@ -1,12 +1,14 @@
 """GTK-independent regressions for lossless grouped startup settings."""
 
 from dataclasses import replace
+import json
 from pathlib import Path
 import re
 import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SOURCE = Path(
     os.environ.get(
@@ -14,6 +16,7 @@ SOURCE = Path(
     )
 )
 sys.path.insert(0, str(SOURCE))
+import appearance  # noqa: E402
 from launcher import ResolverConfig  # noqa: E402
 from monitor import display_value, parse_invocation  # noqa: E402
 from settings import GROUPS, edited_config  # noqa: E402
@@ -342,6 +345,180 @@ class SettingsTests(unittest.TestCase):
         changed = edited_config(original, texts, displayed, checks)
         self.assertEqual(changed, original)
         self.assertEqual(set(texts) | set(checks), set(vars(original)))
+
+
+class AppearanceTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+
+    def test_modes_default_and_validation(self):
+        self.assertEqual(appearance.MODES, ("system", "light", "dark"))
+        self.assertEqual(appearance.DEFAULT_MODE, "dark")
+        self.assertEqual(set(appearance.LABELS), set(appearance.MODES))
+        for mode in appearance.MODES:
+            self.assertEqual(appearance.normalize(mode), mode)
+        for bad in ("Dark", " dark", "auto", "", None, 3, ["dark"], b"dark"):
+            self.assertIsNone(appearance.normalize(bad))
+
+    def test_system_follows_the_platform_and_explicit_modes_do_not(self):
+        self.assertEqual(appearance.resolve("system", True), "dark")
+        self.assertEqual(appearance.resolve("system", False), "light")
+        for system_dark in (True, False):
+            self.assertEqual(appearance.resolve("dark", system_dark), "dark")
+            self.assertEqual(appearance.resolve("light", system_dark), "light")
+            self.assertEqual(appearance.resolve("invalid", system_dark), "dark")
+
+    def test_both_palettes_fill_the_stylesheet_and_keep_text_readable(self):
+        self.assertEqual(
+            set(appearance.PALETTES["dark"]), set(appearance.PALETTES["light"])
+        )
+        for variant, palette in appearance.PALETTES.items():
+            css = appearance.stylesheet(variant)
+            self.assertNotIn("$", css, variant)
+            self.assertEqual(css.count("{"), css.count("}"), variant)
+            for selector in (
+                ".state-pill.live",
+                ".metric-card.flash",
+                "notebook > header > tabs > tab:checked",
+                "button.suggested-action",
+                "popover > contents",
+            ):
+                self.assertIn(selector, css)
+            for color in palette.values():
+                self.assertRegex(color, r"^#[0-9a-f]{6}$")
+            text_pairs = (
+                ("text", "bg"),
+                ("text", "surface"),
+                ("text", "control"),
+                ("muted", "bg"),
+                ("muted", "surface"),
+                ("muted", "control"),
+                ("muted", "control_hover"),
+                ("accent_fg", "accent"),
+                ("accent_fg", "accent_hover"),
+                ("warn", "surface"),
+                ("warn", "bg"),
+                ("danger", "surface"),
+                ("danger", "bg"),
+            )
+            for foreground, background in text_pairs:
+                ratio = appearance.contrast_ratio(
+                    palette[foreground], palette[background]
+                )
+                self.assertGreaterEqual(ratio, 4.5, (variant, foreground, background))
+            for background in ("bg", "surface"):
+                ratio = appearance.contrast_ratio(
+                    palette["accent"], palette[background]
+                )
+                self.assertGreaterEqual(ratio, 3, (variant, "accent", background))
+        self.assertNotEqual(
+            appearance.stylesheet("dark"), appearance.stylesheet("light")
+        )
+
+    def test_chart_accent_is_a_cairo_triple(self):
+        red, green, blue = appearance.chart_accent("dark")
+        self.assertEqual(
+            (round(red * 255), round(green * 255), round(blue * 255)), (107, 230, 188)
+        )
+        for variant in appearance.PALETTES:
+            self.assertTrue(
+                all(0 <= value <= 1 for value in appearance.chart_accent(variant))
+            )
+
+    def test_config_directory_per_platform_and_test_override(self):
+        home = Path("/home/example")
+        with mock.patch.object(Path, "home", return_value=home):
+            self.assertEqual(
+                appearance.config_directory({"DNSP_GUI_CONFIG_DIR": "/tmp/x"}, "linux"),
+                Path("/tmp/x"),
+            )
+            self.assertEqual(
+                appearance.config_directory({}, "linux"),
+                home / ".config" / "dnsproxy",
+            )
+            # Python 3.13 on Windows no longer treats "/xdg" as absolute.
+            xdg = os.path.abspath(os.sep + "xdg")
+            self.assertEqual(
+                appearance.config_directory({"XDG_CONFIG_HOME": xdg}, "linux"),
+                Path(xdg) / "dnsproxy",
+            )
+            # A relative XDG path is ignored, as the specification requires.
+            self.assertEqual(
+                appearance.config_directory({"XDG_CONFIG_HOME": "relative"}, "linux"),
+                home / ".config" / "dnsproxy",
+            )
+            self.assertEqual(
+                appearance.config_directory({}, "darwin"),
+                home / "Library" / "Application Support" / "DNSProxy",
+            )
+            self.assertEqual(
+                appearance.config_directory({"APPDATA": "/roaming"}, "win32"),
+                Path("/roaming") / "DNSProxy",
+            )
+            self.assertEqual(
+                appearance.config_directory({}, "win32"),
+                home / "AppData" / "Roaming" / "DNSProxy",
+            )
+
+    def test_saved_choice_round_trips_atomically_and_privately(self):
+        target = self.root / "nested" / "dnsproxy"
+        self.assertEqual(appearance.load_mode(target), "dark")
+        for mode in appearance.MODES:
+            self.assertTrue(appearance.save_mode(mode, target))
+            self.assertEqual(appearance.load_mode(target), mode)
+        self.assertEqual(
+            json.loads((target / appearance.FILE_NAME).read_text()),
+            {"appearance": "dark"},
+        )
+        self.assertEqual(
+            [path.name for path in target.iterdir()], [appearance.FILE_NAME]
+        )
+        if os.name != "nt":
+            self.assertEqual(
+                (target / appearance.FILE_NAME).stat().st_mode & 0o777, 0o600
+            )
+            self.assertEqual(target.stat().st_mode & 0o777, 0o700)
+
+    def test_other_saved_keys_survive_a_change(self):
+        (self.root / appearance.FILE_NAME).write_text(
+            '{"future": [1, 2], "appearance": "dark"}'
+        )
+        self.assertTrue(appearance.save_mode("light", self.root))
+        self.assertEqual(
+            json.loads((self.root / appearance.FILE_NAME).read_text()),
+            {"future": [1, 2], "appearance": "light"},
+        )
+
+    def test_unreadable_or_hostile_files_fall_back_to_the_default(self):
+        path = self.root / appearance.FILE_NAME
+        for content in (
+            b"",
+            b"not json",
+            b"\xff\xfe\x00binary",
+            b"[]",
+            b'"dark"',
+            b'{"appearance": 7}',
+            b'{"appearance": "Light"}',
+            b'{"appearance": "../../etc/passwd"}',
+            b'{"appearance": "light", "padding": "'
+            + b"x" * appearance.MAX_FILE_BYTES
+            + b'"}',
+        ):
+            path.write_bytes(content)
+            self.assertEqual(appearance.load_mode(self.root), "dark", content[:30])
+        path.unlink()
+        self.assertEqual(appearance.load_mode(self.root), "dark")
+
+    def test_failed_or_invalid_saves_report_false_without_raising(self):
+        self.assertFalse(appearance.save_mode("sepia", self.root))
+        self.assertFalse((self.root / appearance.FILE_NAME).exists())
+        blocker = self.root / "blocker"
+        blocker.write_text("a file, not a directory")
+        self.assertFalse(appearance.save_mode("light", blocker))
+        self.assertFalse(appearance.save_mode("light", blocker / "child"))
+        self.assertEqual(blocker.read_text(), "a file, not a directory")
 
 
 if __name__ == "__main__":

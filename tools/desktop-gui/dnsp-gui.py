@@ -14,6 +14,7 @@ import time
 # Direct Python launches must also leave the signed macOS resources unchanged.
 sys.dont_write_bytecode = True
 
+import appearance  # noqa: E402
 from chart import draw as draw_chart, scale_ceiling  # noqa: E402
 from telemetry import TelemetryWindow, diagnostic_report  # noqa: E402
 
@@ -70,6 +71,11 @@ def arguments(argv=None):
         "--windowed",
         action="store_true",
         help="Open at the default size instead of maximized",
+    )
+    parser.add_argument(
+        "--theme",
+        choices=appearance.MODES,
+        help="Appearance for this run only; Preferences saves the usual choice",
     )
     options = parser.parse_args(argv)
     if options.pid is not None and options.pid <= 0:
@@ -162,28 +168,21 @@ def build_application(options):
             self.set_titlebar(Gtk.HeaderBar())
             from gi.repository import Gdk
 
+            self.css_errors = []
+            self.headline_text = {}
+            self.pill_state = None
+            self.system_dark = self.system_is_dark()
+            self.original_prefer_dark = self.prefers_dark_theme()
             provider = Gtk.CssProvider()
             self.css_provider = provider
-            provider.load_from_data(
-                b"""
-                .metric { font-variant-numeric: tabular-nums; }
-                .metric-card, .info-panel {
-                    padding: 16px;
-                    border: 1px solid alpha(currentColor, 0.12);
-                    border-radius: 10px;
-                    background-color: alpha(currentColor, 0.025);
-                }
-                .metric-card { padding: 14px 16px; }
-                .section-heading { font-size: 14px; font-weight: 700; }
-                .section-rule { margin-top: 2px; margin-bottom: 2px; }
-                .stale { opacity: 0.72; }
-                """
-            )
+            provider.connect("parsing-error", self.css_error)
             Gtk.StyleContext.add_provider_for_display(
                 Gdk.Display.get_default(),
                 provider,
                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
             )
+            self.appearance_mode = options.theme or appearance.load_mode()
+            self.apply_appearance(self.appearance_mode)
             root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
             for side in ("top", "bottom", "start", "end"):
                 getattr(root, "set_margin_" + side)(16)
@@ -192,9 +191,15 @@ def build_application(options):
             self.action_strip = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             self.action_strip.add_css_class("info-panel")
             root.append(self.action_strip)
+            self.state_pill = Gtk.Label(label="CONNECTING", valign=Gtk.Align.CENTER)
+            self.state_pill.add_css_class("state-pill")
             self.status = self.label("Connecting…", "title-3")
             self.status.set_wrap(True)
-            self.action_strip.append(self.status)
+            self.status.set_hexpand(True)
+            status_row = Gtk.Box(spacing=12)
+            status_row.append(self.state_pill)
+            status_row.append(self.status)
+            self.action_strip.append(status_row)
 
             command_groups = Gtk.FlowBox(
                 min_children_per_line=1,
@@ -548,6 +553,7 @@ def build_application(options):
             self.chart.set_visible(not options.no_chart)
             self.chart_scale.set_visible(not options.no_chart)
             self.latency_panel.set_visible(not options.no_chart)
+            self.refresh_cues()
             self.tick_id = GLib.timeout_add(50, self.tick)
 
         def add_command_group(self, flow, title):
@@ -565,6 +571,118 @@ def build_application(options):
             group.append(commands)
             flow.append(group)
             return commands
+
+        @staticmethod
+        def prefers_dark_theme():
+            settings = Gtk.Settings.get_default()
+            try:
+                return bool(settings.get_property("gtk-application-prefer-dark-theme"))
+            except (AttributeError, TypeError):
+                return False
+
+        @classmethod
+        def system_is_dark(cls):
+            """Read GTK's own preference; newer GTK reports a color scheme too."""
+            settings = Gtk.Settings.get_default()
+            if settings is None:
+                return False
+            try:
+                scheme = settings.get_property("gtk-interface-color-scheme")
+                nick = str(getattr(scheme, "value_nick", scheme)).lower()
+                if "dark" in nick:
+                    return True
+                if "light" in nick:
+                    return False
+            except (AttributeError, TypeError, ValueError):
+                pass
+            if cls.prefers_dark_theme():
+                return True
+            try:
+                theme = (settings.get_property("gtk-theme-name") or "").lower()
+            except (AttributeError, TypeError):
+                return False
+            return theme.endswith("dark")
+
+        def css_error(self, _provider, _section, error):
+            self.css_errors.append(error.message)
+
+        @staticmethod
+        def mark_themed(window, variant):
+            for name in ("dnsp-light", "dnsp-dark"):
+                window.remove_css_class(name)
+            window.add_css_class("dnsp-themed")
+            window.add_css_class("dnsp-" + variant)
+
+        def apply_appearance(self, mode):
+            mode = appearance.normalize(mode) or appearance.DEFAULT_MODE
+            self.appearance_mode = mode
+            variant = appearance.resolve(mode, self.system_dark)
+            self.appearance_variant = variant
+            wanted = (
+                self.original_prefer_dark if mode == "system" else variant == "dark"
+            )
+            settings = Gtk.Settings.get_default()
+            if settings is not None and self.prefers_dark_theme() != wanted:
+                try:
+                    settings.set_property("gtk-application-prefer-dark-theme", wanted)
+                except TypeError:
+                    pass
+            del self.css_errors[:]
+            self.css_provider.load_from_data(appearance.stylesheet(variant).encode())
+            for window in (self, self.settings_window):
+                if window is not None:
+                    self.mark_themed(window, variant)
+            for name in ("chart", "latency_chart"):
+                widget = getattr(self, name, None)
+                if widget is not None:
+                    widget.queue_draw()
+
+        def appearance_changed(self, dropdown, *_):
+            mode = appearance.MODES[dropdown.get_selected()]
+            if mode == self.appearance_mode:
+                return
+            self.apply_appearance(mode)
+            self.appearance_note.set_text(
+                "Saved for this user account."
+                if appearance.save_mode(mode)
+                else "Could not save this choice; it applies to this session only."
+            )
+
+        def current_state(self):
+            if not self.monitor_connected:
+                return "disconnected"
+            if self.overview.has_css_class("stale"):
+                return "stale"
+            if self.pause.get_active():
+                return "paused"
+            if self.good_snapshot is None:
+                return "connecting"
+            return "demo" if options.demo else "live"
+
+        def refresh_cues(self):
+            """Keep the state pill honest and pulse headline values that changed."""
+            state = self.current_state()
+            if state != self.pill_state:
+                if self.pill_state:
+                    self.state_pill.remove_css_class(self.pill_state)
+                self.state_pill.add_css_class(state)
+                self.state_pill.set_text(state.upper())
+                self.pill_state = state
+            animate = Gtk.Settings.get_default().get_property("gtk-enable-animations")
+            for key in ("rate", "peak_qps", "satisfied", "latency"):
+                text = self.values[key].get_text()
+                if animate and text not in ("—", self.headline_text.get(key, "—")):
+                    self.pulse(self.values[key].get_parent())
+                self.headline_text[key] = text
+
+        def pulse(self, card):
+            card.add_css_class("flash")
+            GLib.timeout_add(140, self.end_pulse, card)
+
+        def end_pulse(self, card):
+            if not self.closed:
+                card.remove_css_class("flash")
+            return False
 
         @staticmethod
         def label(text, css=None):
@@ -891,7 +1009,24 @@ def build_application(options):
                 spin.connect("value-changed", self.preference_changed, key)
                 self.preference_spins[key] = spin
                 grid.attach(spin, 1, row, 1, 1)
+            grid.attach(self.label("Appearance"), 0, 3, 1, 1)
+            self.appearance_choice = Gtk.DropDown.new_from_strings(
+                [appearance.LABELS[mode] for mode in appearance.MODES]
+            )
+            self.appearance_choice.set_selected(
+                appearance.MODES.index(self.appearance_mode)
+            )
+            self.appearance_choice.connect("notify::selected", self.appearance_changed)
+            grid.attach(self.appearance_choice, 1, 3, 1, 1)
             page.append(grid)
+            self.appearance_note = self.label(
+                "System follows the GTK theme preference. GTK on Windows and macOS "
+                "may not read the operating system's setting; choose Light or Dark "
+                "there. The choice is saved for this user account."
+            )
+            self.appearance_note.set_wrap(True)
+            self.appearance_note.add_css_class("dim-label")
+            page.append(self.appearance_note)
             self.auto_refresh = Gtk.CheckButton(label="Automatic refresh")
             self.auto_refresh.set_active(not options.paused)
             self.auto_refresh.connect(
@@ -952,6 +1087,7 @@ def build_application(options):
             self.settings_window = create_settings_window(
                 self, self.launch_config, self.apply_launcher_config, Gtk
             )
+            self.mark_themed(self.settings_window, self.appearance_variant)
             # Retain the controls as a simple test/programmatic editing boundary.
             self.launch_entries = self.settings_window.entries
             self.launch_checks = self.settings_window.checks
@@ -1380,6 +1516,7 @@ def build_application(options):
                 if self.last_success is not None
                 else "—",
             )
+            self.refresh_cues()
             return True
 
         @staticmethod
@@ -1388,6 +1525,10 @@ def build_application(options):
                 label.set_text(text)
 
         def apply(self, snapshot):
+            self.apply_snapshot(snapshot)
+            self.refresh_cues()
+
+        def apply_snapshot(self, snapshot):
             previous = self.good_snapshot
             telemetry = self.telemetry.update(snapshot)
             if telemetry.status == "reset":
@@ -1883,6 +2024,7 @@ def build_application(options):
                 list(self.history_times),
                 self.interval,
                 (color.red, color.green, color.blue),
+                appearance.chart_accent(self.appearance_variant),
             )
 
         def chart_series_changed(self, *_):
@@ -1924,6 +2066,7 @@ def build_application(options):
                 list(self.history_times),
                 self.interval,
                 (color.red, color.green, color.blue),
+                appearance.chart_accent(self.appearance_variant),
             )
 
         def close_monitor(self, *_):
@@ -1944,6 +2087,16 @@ def build_application(options):
             Gtk.StyleContext.remove_provider_for_display(
                 Gdk.Display.get_default(), self.css_provider
             )
+            settings = Gtk.Settings.get_default()
+            if settings is not None and self.prefers_dark_theme() != (
+                self.original_prefer_dark
+            ):
+                try:
+                    settings.set_property(
+                        "gtk-application-prefer-dark-theme", self.original_prefer_dark
+                    )
+                except TypeError:
+                    pass
             GLib.source_remove(self.tick_id)
             return False
 

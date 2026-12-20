@@ -133,7 +133,7 @@ Do not run the GUI with `sudo` or change the system DNS settings just to try it.
 | Service | Read-only `systemctl show dnsp-modern.service` state, including failed/missing/unavailable states and whether the unit owns a different PID |
 | Latency | Estimated client-reply and completed-upstream-attempt p50/p95/p99 over the last 60 sampling intervals |
 | Startup options | Disabled On/Off radio pairs and an invocation table showing explicit values versus defaults |
-| Preferences | Live refresh interval, socket timeout, bounded history size, automatic refresh and chart visibility |
+| Preferences | Live refresh interval, socket timeout, bounded history size, automatic refresh, chart visibility and appearance (System, Light or Dark) |
 | Resolver options | Grouped listeners, upstreams, policy files, connection limits and deadlines with file selection and validation for the next GUI-owned run |
 | Launch resolver | Redacted CLI preview and start/stop of a separate unprivileged resolver |
 | Diagnostics | Bounded, selectable, URL-redacted output and startup/exit errors from the GUI-owned resolver; aggregate JSON monitoring export |
@@ -339,5 +339,7 @@ slow reads keep their existing deadline and stale-data indication.
 The connection controls, both plots and information sections use matching
 panel borders, padding and gutters. DNS traffic and upstream statistics share
 an aligned row; cache/filtering and daemon load share the next row. Metric
-cards retain equal widths and tabular numbers. Panels and plot labels use the GTK
-foreground color to support light and dark themes.
+cards retain equal widths and tabular numbers. Panels and text come from the Dark
+or Light palette described under [Appearance](DESKTOP-GUI.md#appearance). Plot
+labels and grid lines use the window's text color, and the plot line uses the
+palette accent.
