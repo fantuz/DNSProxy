@@ -129,6 +129,28 @@ gaps; stale views retain their last known values. Closing
 or unmapping the window stops automatic sampling. See the [Linux monitor guide](LINUX-GUI.md)
 for histogram interpretation and metric meanings.
 
+## Appearance
+
+The window opens in a dark palette. **Preferences → Appearance** switches
+between **System**, **Light** and **Dark** at once and saves the choice for the
+current user account. System follows GTK's own theme preference. GTK builds on
+Windows and macOS may not read the operating system's dark-mode setting; choose
+Light or Dark there. `dnsp-gui --theme system|light|dark` overrides the saved
+choice for one run without saving it.
+
+The saved file, `gui.json`, holds one word and nothing else. It lives in
+`~/.config/dnsproxy` on Linux (or `$XDG_CONFIG_HOME/dnsproxy`),
+`~/Library/Application Support/DNSProxy` on macOS and `%APPDATA%\DNSProxy` on
+Windows. A missing, oversized or malformed file selects the default, and a
+failed save is reported in the tab while the choice still applies to the
+session. `DNSP_GUI_CONFIG_DIR` moves the file; the automated tests use it.
+
+A status pill beside the connection text shows **Live**, **Stale**, **Paused**,
+**Connecting**, **Disconnected** or **Demo** in words, not only color. The four
+headline values flash briefly when they change. GTK's *enable animations*
+setting turns the flash off. The automated tests check at least 4.5:1 contrast
+for text and 3:1 for the chart line in both palettes.
+
 ## Interval monitoring and diagnostics
 
 The overview's **Recent interval** panel separates current upstream failure,

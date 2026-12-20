@@ -30,6 +30,7 @@ from test_gui_monitor import (
 spec = importlib.util.spec_from_file_location("dnsp_gui", GUI_SOURCE / "dnsp-gui.py")
 gui = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gui)
+import appearance  # noqa: E402
 from monitor import Collector, DemoCollector, Invocation, Metrics  # noqa: E402
 
 
@@ -91,6 +92,13 @@ class GuiTests(unittest.TestCase):
         cls.GdkX11 = GdkX11
 
     def setUp(self):
+        self.config_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.config_dir.cleanup)
+        environment = patch.dict(
+            os.environ, {"DNSP_GUI_CONFIG_DIR": self.config_dir.name}
+        )
+        environment.start()
+        self.addCleanup(environment.stop)
         self.app = gui.build_application(
             gui.arguments(["--demo", "--interval", ".5", "--windowed"])
         )
@@ -657,6 +665,115 @@ class GuiTests(unittest.TestCase):
         self.assertIn("1024", self.window.launch_status.get_text())
         self.window.notebook.set_current_page(2)
         self.screenshot("monitor-preferences.png")
+
+    def fill_demo_history(self):
+        self.window.pause.set_active(True)
+        self.wait_for(lambda: not self.window.busy)
+        demo = DemoCollector()
+        for _ in range(60):
+            self.window.apply(demo.collect())
+        self.pump(0.2)
+
+    def test_appearance_modes_restyle_and_save_the_choice(self):
+        window = self.window
+        settings = self.Gtk.Settings.get_default()
+        self.assertEqual(window.appearance_mode, "dark")
+        self.assertEqual(window.css_errors, [])
+        self.assertTrue(window.has_css_class("dnsp-dark"))
+        self.assertTrue(window.settings_window.has_css_class("dnsp-themed"))
+        self.assertTrue(settings.get_property("gtk-application-prefer-dark-theme"))
+        self.fill_demo_history()
+        self.screenshot("appearance-dark-overview.png")
+        window.notebook.set_current_page(2)
+        self.screenshot("appearance-dark-preferences.png")
+        system_variant = "dark" if window.system_dark else "light"
+        for mode, variant in (
+            ("light", "light"),
+            ("system", system_variant),
+            ("dark", "dark"),
+        ):
+            window.appearance_choice.set_selected(appearance.MODES.index(mode))
+            self.pump(0.2)
+            other = "light" if variant == "dark" else "dark"
+            self.assertEqual(window.appearance_mode, mode)
+            self.assertEqual(window.appearance_variant, variant)
+            self.assertEqual(window.css_errors, [], mode)
+            self.assertTrue(window.has_css_class("dnsp-" + variant))
+            self.assertFalse(window.has_css_class("dnsp-" + other))
+            self.assertTrue(window.settings_window.has_css_class("dnsp-" + variant))
+            self.assertEqual(appearance.load_mode(self.config_dir.name), mode)
+            self.assertEqual(
+                window.appearance_note.get_text(), "Saved for this user account."
+            )
+            expected = (
+                window.original_prefer_dark if mode == "system" else variant == "dark"
+            )
+            self.assertEqual(
+                settings.get_property("gtk-application-prefer-dark-theme"), expected
+            )
+            if mode == "light":
+                window.notebook.set_current_page(0)
+                self.screenshot("appearance-light-overview.png")
+                window.notebook.set_current_page(2)
+                self.screenshot("appearance-light-preferences.png")
+
+    def test_unwritable_preference_is_reported_and_closing_restores_gtk(self):
+        window = self.window
+        settings = self.Gtk.Settings.get_default()
+        original = window.original_prefer_dark
+        blocker = Path(self.config_dir.name) / "blocker"
+        blocker.write_text("a file where a directory is needed")
+        with patch.dict(os.environ, {"DNSP_GUI_CONFIG_DIR": str(blocker)}):
+            window.appearance_choice.set_selected(appearance.MODES.index("light"))
+        self.assertEqual(window.appearance_mode, "light")
+        self.assertIn("this session only", window.appearance_note.get_text())
+        window.close()
+        self.pump(0.1)
+        self.assertEqual(
+            settings.get_property("gtk-application-prefer-dark-theme"), original
+        )
+        self.window = None
+
+    def test_state_pill_and_value_pulse_follow_the_data(self):
+        window = self.window
+        settings = self.Gtk.Settings.get_default()
+        animations = settings.get_property("gtk-enable-animations")
+        self.addCleanup(settings.set_property, "gtk-enable-animations", animations)
+        settings.set_property("gtk-enable-animations", True)
+        window.pause.set_active(True)
+        self.wait_for(lambda: not window.busy)
+        window.refresh_cues()
+        self.assertEqual(window.state_pill.get_text(), "PAUSED")
+        self.assertTrue(window.state_pill.has_css_class("paused"))
+        window.pause.set_active(False)
+        window.apply(DemoCollector().collect())
+        self.assertEqual(window.state_pill.get_text(), "DEMO")
+        self.assertTrue(window.state_pill.has_css_class("demo"))
+        self.assertFalse(window.state_pill.has_css_class("paused"))
+
+        window.pause.set_active(True)
+        self.wait_for(lambda: not window.busy)
+        cards = [
+            window.values[key].get_parent()
+            for key in ("rate", "peak_qps", "satisfied", "latency")
+        ]
+        window.apply(monitoring_sample(10))
+        window.apply(monitoring_sample(12, factor=1, uptime=102))
+        self.assertTrue(any(card.has_css_class("flash") for card in cards))
+        self.wait_for(lambda: not any(card.has_css_class("flash") for card in cards))
+        settings.set_property("gtk-enable-animations", False)
+        window.apply(monitoring_sample(14, factor=3, uptime=104))
+        self.assertFalse(any(card.has_css_class("flash") for card in cards))
+
+        window.apply(replace(sample(at=time.monotonic()), metrics=None))
+        self.assertEqual(window.state_pill.get_text(), "STALE")
+        self.assertTrue(window.state_pill.has_css_class("stale"))
+        window.monitor_connected = False
+        window.refresh_cues()
+        self.assertEqual(window.state_pill.get_text(), "DISCONNECTED")
+        self.assertTrue(window.state_pill.has_css_class("disconnected"))
+        self.assertFalse(window.state_pill.has_css_class("stale"))
+        window.monitor_connected = True
 
     def test_launch_and_stop_only_own_resolver(self):
         with live_resolver() as (existing, existing_port, _):
