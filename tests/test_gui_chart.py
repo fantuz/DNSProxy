@@ -70,6 +70,31 @@ class ChartTests(unittest.TestCase):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             gui.arguments(["--interval", "0.1"])
 
+    def test_accent_colors_the_line_and_latest_marker(self):
+        import cairo
+
+        values, times = [1, 2, 3, 4], [0, 1, 2, 3]
+        _, _, _, points = geometry(values, times, 400, 160, 1)
+        x, y = (round(coordinate) for coordinate in points[-1])
+        for accent, dominant in (((1.0, 0.0, 0.0), 2), ((0.0, 0.0, 1.0), 0)):
+            surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 400, 160)
+            draw(cairo.Context(surface), 400, 160, values, times, 1, accent=accent)
+            surface.flush()
+            data = surface.get_data()
+            offset = y * surface.get_stride() + x * 4
+            # ARGB32 is stored as little-endian BGRA bytes.
+            pixel = data[offset : offset + 4]
+            self.assertGreater(pixel[3], 200)
+            self.assertGreater(pixel[dominant], 200)
+            self.assertTrue(all(pixel[i] < 60 for i in range(3) if i != dominant))
+
+    def test_theme_option_accepts_only_known_modes(self):
+        self.assertIsNone(gui.arguments([]).theme)
+        for mode in ("system", "light", "dark"):
+            self.assertEqual(gui.arguments(["--theme", mode]).theme, mode)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            gui.arguments(["--theme", "sepia"])
+
 
 if __name__ == "__main__":
     unittest.main()

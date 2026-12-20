@@ -36,7 +36,18 @@ def geometry(values, times, width, height, interval=0.5):
     return (left, top, right, bottom), ceiling, span, points
 
 
-def draw(cr, width, height, values, times, interval, foreground=(0.2, 0.23, 0.26)):
+def draw(
+    cr,
+    width,
+    height,
+    values,
+    times,
+    interval,
+    foreground=(0.2, 0.23, 0.26),
+    accent=(0.16, 0.49, 0.86),
+):
+    import cairo
+
     bounds, ceiling, span, points = geometry(values, times, width, height, interval)
     left, top, right, bottom = bounds
     if right <= left or bottom <= top:
@@ -77,22 +88,31 @@ def draw(cr, width, height, values, times, interval, foreground=(0.2, 0.23, 0.26
             segment.append(point)
     if segment:
         segments.append(segment)
+    cr.set_line_join(cairo.LINE_JOIN_ROUND)
+    cr.set_line_cap(cairo.LINE_CAP_ROUND)
     for segment in segments:
         cr.move_to(segment[0][0], bottom)
         for x, y in segment:
             cr.line_to(x, y)
         cr.line_to(segment[-1][0], bottom)
         cr.close_path()
-        cr.set_source_rgba(0.16, 0.49, 0.86, 0.12)
+        fill = cairo.LinearGradient(0, top, 0, bottom)
+        fill.add_color_stop_rgba(0, *accent, 0.30)
+        fill.add_color_stop_rgba(1, *accent, 0.02)
+        cr.set_source(fill)
         cr.fill()
         cr.move_to(*segment[0])
         for point in segment[1:]:
             cr.line_to(*point)
-        cr.set_source_rgba(0.16, 0.49, 0.86, 0.95)
+        cr.set_source_rgba(*accent, 0.95)
         cr.set_line_width(2)
         cr.stroke()
     if points and points[-1] is not None:
-        cr.arc(*points[-1], 3, 0, math.tau)
+        cr.set_source_rgba(*accent, 0.2)
+        cr.arc(*points[-1], 7, 0, math.tau)
+        cr.fill()
+        cr.set_source_rgba(*accent, 0.95)
+        cr.arc(*points[-1], 3.5, 0, math.tau)
         cr.fill()
     if not segments:
         caption = "Waiting for rate samples"
