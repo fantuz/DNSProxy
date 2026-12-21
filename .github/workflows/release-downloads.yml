@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Validate release-note generation
         run: python3 tests/test_release.py
-      - name: Put downloads above the latest release changelog
+      - name: Refresh the latest release downloads in place
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -34,4 +34,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/release.json"
           python3 scripts/release-downloads.py --release-json "$RUNNER_TEMP/release.json" > "$RUNNER_TEMP/release-notes.md"
           tag=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tag_name"])' "$RUNNER_TEMP/release.json")
-          gh release edit "$tag" --notes-file "$RUNNER_TEMP/release-notes.md"
+          python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["body"].rstrip())' "$RUNNER_TEMP/release.json" > "$RUNNER_TEMP/current.md"
+          if ! cmp -s "$RUNNER_TEMP/current.md" "$RUNNER_TEMP/release-notes.md"; then
+            gh release edit "$tag" --notes-file "$RUNNER_TEMP/release-notes.md"
+          fi

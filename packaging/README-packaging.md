@@ -217,18 +217,28 @@ existing service command. See the [shared desktop guide](../docs/DESKTOP-GUI.md)
    field uses the `VERSION` from `master`. Pushing an explicit tag also works
    when it matches the tagged commit's `VERSION`.
 
-Release notes begin with a download table for Windows, macOS Intel/Apple Silicon
-and each Linux daemon/GUI package target, followed by the generated changelog. README
-download buttons point to the latest release's table, so they do not need
-version-specific URLs. The changelog starts at the previous published regular
-release explicitly because manually staged version commits can sit outside
-`master` history. A failed release-metadata
-lookup stops publication before a new tag is created.
-The **Refresh release download table** workflow updates the latest release's
-table when its renderer changes on `master`, or when run manually from `master`.
-It verifies that every linked asset exists and preserves the existing changelog;
-it does not change release tags, versions or package assets. When refreshing
-older releases, it links only assets present in their published package sets.
+### Release notes and download links
+
+For a curated release, write `docs/releases/X.Y.Z.md`. Place
+`<!-- dnsp-downloads -->` after the introduction to insert the table there.
+Without a placeholder the table comes first. Link guides relative to the
+note, for example `[Upstream failover](../UPSTREAM_FAILOVER.md)`. The
+renderer resolves these paths inside the checkout and pins them to the
+release tag. Preview the result locally with
+`python3 scripts/release-downloads.py "$(cat VERSION)"`.
+
+Before creating a tag, publication checks the rendered download URLs against
+the exact upload list, verifies local files and heading links, and checks
+the comparison against the previous published stable tag. A curated note
+gets a comparison if it has none. Without a curated file, GitHub generates
+the changelog from the previous published tag. The explicit baseline also
+covers manually staged releases outside `master` history.
+
+The **Refresh release download table** workflow validates the latest release
+against its uploaded assets and replaces only the marked table. The
+introduction and changelog stay in place. Refreshing an older release only
+links packages available for that version. Changes to source notes alone
+do not revise already-published release bodies.
 
 Manual releases with a version input stage the commit on `ci/release-<run-id>`.
 Publication removes that branch after creating the release. Failed runs keep

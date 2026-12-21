@@ -54,6 +54,78 @@ class PublishedDigestTests(unittest.TestCase):
                 self.verify({**self.release, 'assets': assets}, self.tag, self.manifest, self.manifest, False)
 
 
+class ReleaseNoteTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location('downloads', SCRIPTS / 'release-downloads.py')
+        cls.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.module)
+
+    def setUp(self):
+        self.project = "fantuz/DNSProxy"
+        self.tag = "v4.15.0-modern"
+        self.notes, self.names = self.module.downloads("4.15.0", self.project)
+        self.release = {"tag_name": self.tag, "assets": [{"name": name} for name in self.names]}
+
+    def test_reviewed_layout_and_refresh_preserve_intro_and_tail(self):
+        guide = self.module.render("4.15.0", self.project, self.names, "v4.14.0-modern")
+        self.assertTrue(guide.startswith("## DNSProxy Modern 4.15.0\n"))
+        self.assertEqual(guide.count("/compare/"), 1)
+        self.assertEqual(guide.count("/releases/download/"), 23)
+        self.assertLess(guide.index("[Desktop Setup]"), guide.index("[Resolver Setup]"))
+        self.assertIn("## Using the monitor", guide)
+        self.assertIn("docs/WINDOWS.md#download-and-start", guide)
+        self.assertIn("docs/MACOS.md#download-and-start", guide)
+        self.assertIn("sha256sum FILE", guide)
+        self.assertNotIn("automatic-and-manual-releases", guide)
+        for content in (guide, guide.replace(self.notes, self.module.START + "\nold\n" + self.module.END)):
+            self.assertEqual(self.module.refresh(dict(self.release, body=content), self.project), guide)
+
+    def test_all_curated_notes_render_with_resolved_links(self):
+        for path in (SCRIPTS.parent / "docs/releases").glob("*.md"):
+            with self.subTest(path=path.name):
+                self.module.render(path.stem, self.project)
+
+    def test_resolve_relative_guide_against_note_directory_and_check_heading(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = root / "docs/releases/4.15.0.md"
+            source.parent.mkdir(parents=True)
+            (root / "docs/guide.md").write_text("## First launch\n")
+            # Supply the normal table guides from the checkout, never from a network request.
+            for path in ("docs/WINDOWS.md", "docs/MACOS.md", "docs/DESKTOP-GUI.md", "packaging/README-packaging.md"):
+                (root / path).parent.mkdir(exist_ok=True)
+                shutil.copy(SCRIPTS.parent / path, root / path)
+            source.write_text("[Guide](../guide.md#first-launch)\n")
+            rendered = self.module.render("4.15.0", self.project, root=root)
+            self.assertIn("/blob/v4.15.0-modern/docs/guide.md#first-launch", rendered)
+            for link in ("../typo.md", "../guide.md#typo", "../../../outside.md",
+                         "https://github.com/fantuz/DNSProxy/blob/v4.15.0-modern/docs/missing.md"):
+                source.write_text(f"[Guide]({link})\n")
+                with self.subTest(link=link), self.assertRaises(ValueError):
+                    self.module.render("4.15.0", self.project, root=root)
+
+    def test_final_markdown_rejects_missing_wrong_and_rolling_downloads(self):
+        for fragment in ("/releases/latest/download/SHA256SUMS",
+                         "/releases/download/v4.14.0-modern/SHA256SUMS",
+                         "/releases/download/v4.15.0-modern/typo.zip"):
+            extra = f"[Broken](https://github.com/fantuz/DNSProxy{fragment})"
+            with self.subTest(fragment=fragment), self.assertRaisesRegex(ValueError, "Wrong release download"):
+                self.module.refresh(dict(self.release, body=extra), self.project)
+        with self.assertRaisesRegex(ValueError, "Unresolved release link"):
+            self.module.refresh(dict(self.release, body="[Broken](../UPSTREAM_FAILOVER.md)"), self.project)
+        with self.assertRaisesRegex(ValueError, "Unlinked release assets"):
+            self.module.validate(self.notes, self.project, self.tag, self.names | {"omitted.zip"})
+        with self.assertRaisesRegex(ValueError, "Wrong release download"):
+            self.module.render("4.15.0", self.project, self.names - {"SHA256SUMS"})
+        with self.assertRaisesRegex(ValueError, "Wrong release comparison"):
+            self.module.render("4.15.0", self.project, self.names, "v4.13.1-modern")
+        for key, value in (("size", 0), ("state", "new")):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "missing downloads"):
+                bad = [dict(a, **{key: value}) if a["name"] == "SHA256SUMS" else a for a in self.release["assets"]]
+                self.module.refresh(dict(self.release, assets=bad), self.project)
+
+
 class ReleaseTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -76,6 +148,9 @@ class ReleaseTests(unittest.TestCase):
         highlights = self.repo / "docs/releases/0.3.8.md"
         highlights.parent.mkdir(parents=True)
         highlights.write_text("## Release highlights\n\nDesktop monitoring and bounded latency reporting.\n")
+        for guide in ("docs/WINDOWS.md", "docs/MACOS.md", "docs/DESKTOP-GUI.md", "packaging/README-packaging.md"):
+            (self.repo / guide).parent.mkdir(exist_ok=True)
+            shutil.copy(SCRIPTS.parent / guide, self.repo / guide)
         self.git("add", ".")
         self.git("commit", "-qm", "Base commit")
         self.base = self.git("rev-parse", "HEAD")
@@ -180,6 +255,13 @@ esac
             "TEST_CREATE_ARGS": str(create_args),
             "TEST_NOTES": str(self.root / "notes.md"),
         }
+        highlights = self.repo / "docs/releases/0.3.8.md"
+        good = highlights.read_text()
+        highlights.write_text("[Missing](../missing.md)")
+        self.script("publish-modern.sh", assets, succeeds=False, FAIL_PUBLICATION="false", **publish)
+        self.assertIsNone(self.ref(self.tag))
+        self.assertFalse(create_args.exists())
+        highlights.write_text(good)
         self.script("publish-modern.sh", assets, succeeds=False, FAIL_PUBLICATION="true", **publish)
         self.assertEqual(self.ref(self.tag), prepared)
         self.assertEqual(self.ref(self.stage), prepared)
@@ -195,15 +277,14 @@ esac
         arguments = attempts.splitlines()
         self.assertEqual(arguments.count("create"), 2)
         self.assertEqual(arguments.count("--prerelease=false"), 2)
-        self.assertEqual(arguments.count("--generate-notes"), 2)
-        self.assertEqual(arguments.count("--notes-start-tag"), 2)
-        self.assertEqual(arguments.count("v0.3.7-modern"), 2)
+        self.assertNotIn("--generate-notes", arguments)
+        self.assertNotIn("--notes-start-tag", arguments)
         self.assertEqual(arguments.count("--notes-file"), 2)
         notes = (self.root / "notes.md").read_text()
         self.assertTrue(notes.startswith("<!-- dnsp-downloads:start -->\n## Downloads\n"))
-        self.assertIn("Privacy & Security → Open Anyway", notes)
-        self.assertIn("[Apple’s Open Anyway steps](https://support.apple.com/en-us/102445#openanyway)", notes)
-        self.assertIn("[Full Apple guide](https://support.apple.com/en-us/102445)", notes)
+        self.assertEqual(notes.count("/compare/v0.3.7-modern...v0.3.8-modern"), 1)
+        self.assertIn("docs/MACOS.md#download-and-start", notes)
+        self.assertIn("Get-FileHash -Algorithm SHA256", notes)
         self.assertIn("## Release highlights\n\nDesktop monitoring and bounded latency reporting.", notes)
         self.assertNotIn("Windows (PoC)", notes)
         linked = [unquote(name) for name in re.findall(r"/releases/download/v0\.3\.8-modern/([^)]*)", notes)]
@@ -231,6 +312,7 @@ esac
 ''')
         gh.chmod(0o755)
         args = self.root / "create-args"
+        (self.repo / "docs/releases/0.3.8.md").unlink()
         self.script("publish-modern.sh", self.packages(self.root / "packages"),
                     PATH=f"{self.root}:{os.environ['PATH']}", TEST_CREATE_ARGS=str(args),
                     RELEASE_MODE="manual", RELEASE_TAG="v0.3.8-modern", RELEASE_COMMIT=prepared)
