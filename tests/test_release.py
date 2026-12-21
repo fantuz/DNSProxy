@@ -86,24 +86,50 @@ class ReleaseNoteTests(unittest.TestCase):
             with self.subTest(path=path.name):
                 self.module.render(path.stem, self.project)
 
+    def note_fixture(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        source = root / "docs/releases/4.15.0.md"
+        source.parent.mkdir(parents=True)
+        # Supply the normal table guides from the checkout, never from a network request.
+        for path in ("docs/WINDOWS.md", "docs/MACOS.md", "docs/DESKTOP-GUI.md", "packaging/README-packaging.md"):
+            (root / path).parent.mkdir(exist_ok=True)
+            shutil.copy(SCRIPTS.parent / path, root / path)
+        return root, source
+
+    def test_complete_downloads_in_combined_release_preview(self):
+        root, source = self.note_fixture()
+        intro = "x" * (9_997 - len(self.notes) - 2) + "\n\n"
+        tail = "\n\n## Details\n\n" + "y" * 10_000
+        source.write_text(intro + self.module.PLACEHOLDER + tail)
+        exact = self.module.render("4.15.0", self.project, root=root)
+        self.assertEqual(exact, intro + self.notes + tail)
+        self.assertTrue(exact[:9_997].endswith(self.module.END))
+
+        # One character past the boundary, move new downloads above the intro.
+        source.write_text("z" + intro + self.module.PLACEHOLDER + tail)
+        moved = self.module.render("4.15.0", self.project, root=root)
+        self.assertTrue(moved.startswith(self.notes + "\n\nz" + intro))
+        self.assertTrue(moved.endswith(tail))
+        self.assertNotIn(self.module.PLACEHOLDER, moved)
+        self.assertIn(self.module.END, moved[:9_997])
+        # An in-place refresh must never silently rearrange a published body.
+        self.assertEqual(self.module.refresh(dict(self.release, body=exact), self.project), exact)
+        with self.assertRaisesRegex(ValueError, "Move the table earlier"):
+            self.module.refresh(dict(self.release, body="z" + exact), self.project)
+
     def test_resolve_relative_guide_against_note_directory_and_check_heading(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp).resolve()
-            source = root / "docs/releases/4.15.0.md"
-            source.parent.mkdir(parents=True)
-            (root / "docs/guide.md").write_text("## First launch\n")
-            # Supply the normal table guides from the checkout, never from a network request.
-            for path in ("docs/WINDOWS.md", "docs/MACOS.md", "docs/DESKTOP-GUI.md", "packaging/README-packaging.md"):
-                (root / path).parent.mkdir(exist_ok=True)
-                shutil.copy(SCRIPTS.parent / path, root / path)
-            source.write_text("[Guide](../guide.md#first-launch)\n")
-            rendered = self.module.render("4.15.0", self.project, root=root)
-            self.assertIn("/blob/v4.15.0-modern/docs/guide.md#first-launch", rendered)
-            for link in ("../typo.md", "../guide.md#typo", "../../../outside.md",
-                         "https://github.com/fantuz/DNSProxy/blob/v4.15.0-modern/docs/missing.md"):
-                source.write_text(f"[Guide]({link})\n")
-                with self.subTest(link=link), self.assertRaises(ValueError):
-                    self.module.render("4.15.0", self.project, root=root)
+        root, source = self.note_fixture()
+        (root / "docs/guide.md").write_text("## First launch\n")
+        source.write_text("[Guide](../guide.md#first-launch)\n")
+        rendered = self.module.render("4.15.0", self.project, root=root)
+        self.assertIn("/blob/v4.15.0-modern/docs/guide.md#first-launch", rendered)
+        for link in ("../typo.md", "../guide.md#typo", "../../../outside.md",
+                     "https://github.com/fantuz/DNSProxy/blob/v4.15.0-modern/docs/missing.md"):
+            source.write_text(f"[Guide]({link})\n")
+            with self.subTest(link=link), self.assertRaises(ValueError):
+                self.module.render("4.15.0", self.project, root=root)
 
     def test_final_markdown_rejects_missing_wrong_and_rolling_downloads(self):
         for fragment in ("/releases/latest/download/SHA256SUMS",

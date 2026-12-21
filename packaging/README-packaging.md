@@ -221,8 +221,12 @@ existing service command. See the [shared desktop guide](../docs/DESKTOP-GUI.md)
 
 For a curated release, write `docs/releases/X.Y.Z.md`. Place
 `<!-- dnsp-downloads -->` after the introduction to insert the table there.
-Without a placeholder the table comes first. Link guides relative to the
-note, for example `[Upstream failover](../UPSTREAM_FAILOVER.md)`. The
+If that placement would push the end of the table beyond the first 9,997
+Markdown characters, new releases put downloads first so GitHub's combined
+releases page shows every link. In-place refreshes stop before editing a
+published page if the table would be clipped. Without a placeholder the
+table comes first. Link guides relative to the note, for example
+`[Upstream failover](../UPSTREAM_FAILOVER.md)`. The
 renderer resolves these paths inside the checkout and pins them to the
 release tag. Preview the result locally with
 `python3 scripts/release-downloads.py "$(cat VERSION)"`.

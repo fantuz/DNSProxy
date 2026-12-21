@@ -11,6 +11,8 @@ START = "<!-- dnsp-downloads:start -->"
 END = "<!-- dnsp-downloads:end -->"
 PLACEHOLDER = "<!-- dnsp-downloads -->"
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+# GitHub's combined releases view can append "..." after 9,997 Markdown characters.
+PREVIEW_LIMIT = 9_997
 ROOT = Path(__file__).resolve().parents[1]
 LINK = re.compile(r"(?<=\]\()[^)\s]+(?=\))")
 
@@ -119,6 +121,9 @@ def check_file(root, path, fragment):
 
 def validate(notes, repository, tag, available, *, root=None, previous_tag=None):
     """Check final Markdown, including any links outside the generated table."""
+    if END not in notes[:PREVIEW_LIMIT]:
+        raise ValueError("Downloads would be clipped on GitHub’s releases page. Move the table earlier "
+                         "or shorten it to fit within the first 9,997 characters.")
     project = f"https://github.com/{repository}"
     expected = {f"{project}/releases/download/{tag}/{quote(name, safe='')}" for name in available}
     # Include bare download URLs in release prose as well as Markdown links.
@@ -157,10 +162,12 @@ def render(version, repository, assets=None, previous_tag=None, root=ROOT):
     content = LINK.sub(pin, content)
     if START in content or END in content or content.count(PLACEHOLDER) > 1:
         raise ValueError("Expected at most one release download placeholder")
-    if PLACEHOLDER in content:
+    # Prefer the author's placement. For a long introduction keep the whole
+    # block visible in the combined releases view, without truncating prose.
+    if PLACEHOLDER in content and content.index(PLACEHOLDER) + len(block) <= PREVIEW_LIMIT:
         notes = content.replace(PLACEHOLDER, block)
     else:
-        notes = (block + "\n\n" + content).rstrip()
+        notes = (block + "\n\n" + content.replace(PLACEHOLDER, "").strip()).rstrip()
     if content and previous_tag and f"https://github.com/{repository}/compare/" not in notes:
         notes += f"\n\n[Full comparison](https://github.com/{repository}/compare/{previous_tag}...{tag})"
     validate(notes, repository, tag, expected if assets is None else set(assets), root=root, previous_tag=previous_tag)
