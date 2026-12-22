@@ -192,6 +192,11 @@ class WorkflowTests(unittest.TestCase):
         self.assertRegex(matrix, r"macos-15-intel\n\s+arch: x86_64\n(?:\s+#.*\n)?\s+timeout_minutes: 45")
         self.assertRegex(matrix, r"macos-26\n\s+arch: arm64\n\s+timeout_minutes: 30")
 
+    def test_native_macos_retries_only_arm64_on_macos_15(self):
+        self.assertIn("runs-on: ${{ github.run_attempt == '2' && matrix.retry_runner || matrix.runner }}", MACOS)
+        self.assertEqual(1, MACOS.count("retry_runner:"))
+        self.assertRegex(MACOS, r"runner: macos-26\n\s+arch: arm64\n\s+timeout_minutes: 30\n\s+retry_runner: macos-15\n")
+
     def test_homebrew_workflow_uses_the_pin_only_on_intel(self):
         intel = step(HOMEBREW, "Install the pinned Intel desktop runtime")
         self.assertIn("if: matrix.arch == 'x86_64'", intel)

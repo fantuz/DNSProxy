@@ -95,6 +95,15 @@ else
         fi
         notes_args+=(--notes-start-tag "$previous_tag")
     fi
+    # Validate the complete notes against the exact upload list before claiming a tag.
+    notes=$(mktemp)
+    trap 'rm -f "$notes"' EXIT
+    python3 scripts/release-downloads.py "$version" --previous-tag "$previous_tag" \
+        --assets "${packages[@]}" SHA256SUMS > "$notes"
+    # GitHub appends its own changelog and comparison when no curated notes exist.
+    if [[ -s "docs/releases/$version.md" ]]; then
+        notes_args=()
+    fi
     if [[ -z "$target" && "$RELEASE_MODE" != tag ]]; then
         if [[ "$RELEASE_MODE" == manual ]]; then
             latest=$(latest_release_version <<< "$refs")
@@ -124,14 +133,6 @@ if [[ "$draft" = false ]]; then
     release_state=existing
     echo "$tag is already published"
 else
-    notes=$(mktemp)
-    trap 'rm -f "$notes"' EXIT
-    python3 scripts/release-downloads.py "$version" > "$notes"
-    highlights="docs/releases/$version.md"
-    if [[ -f "$highlights" ]]; then
-        printf '\n' >> "$notes"
-        cat "$highlights" >> "$notes"
-    fi
     (
         cd "$assets"
         gh release create "$tag" "${packages[@]}" SHA256SUMS --verify-tag \

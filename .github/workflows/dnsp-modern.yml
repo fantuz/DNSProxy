@@ -387,6 +387,8 @@ jobs:
       ref: ${{ needs.plan.outputs.staged_release_commit }}
 
   macos:
+    # The called workflow uses this run's attempt number. If Apple Silicon
+    # cannot get a runner, include it in the first retry to try macOS 15.
     needs: plan
     if: >-
       !cancelled() && needs.plan.result == 'success' &&

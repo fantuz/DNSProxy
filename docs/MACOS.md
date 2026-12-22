@@ -9,9 +9,10 @@ instead of downloading, see [Install with Homebrew](#install-with-homebrew).
 DNSProxy uses the same C resolver on macOS, Linux and Windows. Native packages
 are built separately for **Intel (x86-64)** and **Apple Silicon (arm64)**, with
 **macOS 15 or newer** as the deployment target. Native CI uses macOS 15 for
-Intel and macOS 26 for Apple Silicon; the latter does not verify every supported
-older macOS version or physical Apple chip. Older macOS versions are not covered
-by these packages.
+Intel. Apple Silicon uses macOS 26 by default and macOS 15 on the
+[first workflow retry](GITHUB-MAINTENANCE.md#apple-silicon-capacity-and-retry-policy).
+Both Apple Silicon images run the same native checks. CI covers a subset of
+supported macOS versions and Apple chips.
 
 ## Download and start
 

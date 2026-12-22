@@ -22,7 +22,8 @@ permissions:
 jobs:
   native-macos:
     name: macOS ${{ matrix.arch }}
-    runs-on: ${{ matrix.runner }}
+    # Only the Apple Silicon row has an alternate native runner for the first retry.
+    runs-on: ${{ github.run_attempt == '2' && matrix.retry_runner || matrix.runner }}
     timeout-minutes: ${{ matrix.timeout_minutes }}
     strategy:
       fail-fast: false
@@ -35,6 +36,7 @@ jobs:
           - runner: macos-26
             arch: arm64
             timeout_minutes: 30
+            retry_runner: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
