@@ -265,10 +265,12 @@ resolver, so it can be moved to `~/Applications` on its own. The desktop screen
 uses the Homebrew GTK runtime. The console launcher works with the system
 libraries already on the Mac. [Desktop setup](MACOS-GUI.md)
 
-New builds ad-hoc sign the app, the resolver and the service helper before
-producing the checksum manifest. An ad-hoc signature detects changes to the
-sealed code. The publisher has no Apple Developer ID signature or notarization
-ticket. Use the first-launch steps under [Download and start](#download-and-start).
+Standard downloads and local builds use ad-hoc signatures on the app, resolver
+and service helper. They provide integrity checks without an Apple notarization
+ticket. Use the first-launch steps under [Download and start](#download-and-start)
+for those builds. The separate [Developer ID pilot](APPLE-SIGNING.md) produces
+test packages for maintainers. Check the signing line in `BUILD-INFO.txt` to
+identify the package you have.
 
 Maintainers can verify the extracted app with
 `codesign --verify --deep --strict --verbose=2 DNSProxy.app`. For a release
