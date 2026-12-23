@@ -11,6 +11,10 @@ umask 077
     exit 1
 }
 : "${APPLE_TEAM_ID:?}" "${APPLE_SIGN_ID:?}" "${APPLE_CERTIFICATE_P12:?}" "${APPLE_CERTIFICATE_PASSWORD:?}"
+[[ $APPLE_SIGN_ID =~ ^[0-9A-Fa-f]{40}$ && $APPLE_TEAM_ID =~ ^[A-Z0-9]{10}$ ]] || {
+    echo 'Invalid signing certificate fingerprint or team ID.' >&2
+    exit 1
+}
 case "$DNSP_APPLE_MODE" in
     sign) ;;
     notarize) : "${APPLE_API_ISSUER:?}" "${APPLE_API_KEY_ID:?}" "${APPLE_API_KEY_P8:?}" ;;
@@ -48,7 +52,12 @@ rm -f "$private/identity.p12"
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$APPLE_KEYCHAIN" >/dev/null
 unset password
 security list-keychains -d user -s "$APPLE_KEYCHAIN"
-security find-identity -v -p codesigning "$APPLE_KEYCHAIN" | grep -F "$APPLE_SIGN_ID" | grep -Fq 'Developer ID Application:'
+security find-identity -v -p codesigning "$APPLE_KEYCHAIN" |
+    awk -v id="$APPLE_SIGN_ID" 'toupper($2) == toupper(id) && /"Developer ID Application: / { found=1 }
+        END { exit !found }' || {
+    echo 'No matching Developer ID Application signing identity in the temporary keychain.' >&2
+    exit 1
+}
 
 if [[ $DNSP_APPLE_MODE == notarize ]]; then
     xcrun notarytool store-credentials dnsproxy-notary --keychain "$APPLE_KEYCHAIN" \

@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 mkdir "$root/bin" "$root/scripts"
-cp scripts/notarize-macos.sh "$root/scripts/"
+cp scripts/notarize-macos.sh scripts/apple-keychain.sh "$root/scripts/"
 cd "$root"
 export APPLE_KEYCHAIN="$PWD/mock keychain" APPLE_TEAM_ID=FAKETEAM01
 export APPLE_SIGN_ID=AAAA0000BBBB1111CCCC2222DDDD3333EEEE4444
@@ -117,3 +117,46 @@ for test in team rejection timestamp tamper ok; do
     (trial arm64 notarize "$test")
 done
 (trial x86_64 sign ok)
+
+# Exercise the keychain wrapper without a real keychain, keys or network.
+cat > mock-keychain <<'SH'
+#!/usr/bin/env bash
+set -eu
+case ${0##*/} in
+    base64) cat ;;
+    curl) touch "${!#}" ;;
+    openssl) echo dummy ;;
+    shasum) cat >/dev/null ;;
+    security)
+        case $1 in
+            find-identity) echo "  1) $LISTED_ID \"$LISTED_KIND: Fixture\"" ;;
+            delete-keychain) echo cleanup >> "$LOG" ;;
+        esac ;;
+    *) exit 2 ;;
+esac
+SH
+chmod +x mock-keychain
+for cmd in base64 curl openssl shasum security; do cp mock-keychain "bin/$cmd"; done
+cat > scripts/notarize-macos.sh <<'SH'
+set -eu
+[[ -z ${APPLE_CERTIFICATE_PASSWORD+x} && -z ${APPLE_CERTIFICATE_P12+x} && -z ${APPLE_API_KEY_P8+x} ]]
+[[ ! -f ${APPLE_KEYCHAIN%/*}/identity.p12 ]]
+echo passed >> "$LOG"
+SH
+export ARCH=x86_64 RUNNER_TEMP=$root DNSP_APPLE_MODE=sign
+export GITHUB_ACTIONS=true GITHUB_SHA=TESTHEAD GITHUB_REF_PROTECTED=true
+export GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REPOSITORY=fantuz/DNSProxy GITHUB_REF=refs/heads/master
+export APPLE_CERTIFICATE_P12=fake APPLE_CERTIFICATE_PASSWORD=dummy
+export LISTED_ID=$APPLE_SIGN_ID LISTED_KIND='Developer ID Application'
+export APPLE_SIGN_ID=$(echo "$LISTED_ID" | tr 'A-F' 'a-f')
+: > "$LOG"
+bash scripts/apple-keychain.sh
+[[ $(cat "$LOG") == $'passed\ncleanup' ]]
+for fault in fingerprint kind; do
+    : > "$LOG"
+    if (if [[ $fault == kind ]]; then export LISTED_KIND='Apple Development'; else export LISTED_ID=FFFF; fi
+        bash scripts/apple-keychain.sh) > output 2>&1; then exit 1; fi
+    grep -q 'No matching Developer ID' output
+    [[ $(cat "$LOG") == cleanup ]]
+done
+echo 'PASS temporary keychain, mixed-case fingerprint, wrong ID and wrong identity type'
