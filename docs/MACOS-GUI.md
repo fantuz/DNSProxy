@@ -3,10 +3,19 @@
 ## Open the native monitor
 
 Starting with 4.16.0, **DNSProxy.app** runs on Intel and Apple Silicon
-with macOS 15 or later, using SwiftUI and Charts. [Verify and extract the
-matching archive](MACOS.md#download-and-start), move **DNSProxy.app** to
-Applications and double-click it. No Homebrew, Python, administrator prompt
-or system DNS change is required for the native monitor.
+with macOS 15 or later. Both the DMG and TAR.GZ include the same SwiftUI
+monitor with Charts and a bundled resolver. All controls run without
+Homebrew, GTK or Python. Using the monitor requires no administrator
+privileges and leaves your Mac's DNS settings unchanged.
+
+[Choose the file for your Mac and verify its checksum](MACOS.md#download-and-start).
+Then install the app from one of the two formats.
+
+- **DMG** — Open the image, drag **DNSProxy.app** to **Applications**, eject
+  the image and double-click the installed app. No separate archive is needed.
+- **TAR.GZ** — Extract the full archive into a fresh folder. Double-click
+  **DNSProxy.app** there or copy it to **Applications**. This download also
+  includes the standalone tools and both `.command` launchers.
 
 | Goal | Action | What happens on close |
 | --- | --- | --- |
@@ -28,7 +37,8 @@ For the separate console launcher (DNS port 5053), connect to its metrics
 port 9090 instead of starting a second resolver with that port.
 
 The window shows queries, cache hits, cache entries, upstream requests,
-upstream failures and in-flight queries. Charts start after two valid readings and show 60 samples by default. Only aggregate counters are displayed.
+upstream failures and in-flight queries. Charts start after two valid
+readings and show 60 samples by default. Only aggregate counters are displayed.
 An unavailable listener clears stale values and the monitor retries. If a
 new resolver exits, check both ports or connect to the running instance.
 
@@ -83,8 +93,9 @@ URLs, paths, log output and query names. Review it before sharing.
 
 ## Launch from Terminal
 
-Open **Start-DNSProxy-GUI.command** in the extracted folder to start the
-same monitor. With a moved app, use the executable inside it.
+In the extracted TAR.GZ folder, **Start-DNSProxy-GUI.command** opens the
+adjacent **DNSProxy.app**. For the DMG installation or a copy in
+**Applications**, use the executable inside the app.
 
 ```sh
 ./Start-DNSProxy-GUI.command --metrics-port 9090
@@ -98,13 +109,15 @@ uses synthetic data without starting a resolver or inspecting services.
 
 ### Enable monitoring when installing the launchd service
 
-The native helper accepts an explicit optional metrics port:
+The full TAR.GZ includes the service helper. To install a persistent
+service with an optional metrics port, run one of these examples from
+the extracted folder.
 
 ```sh
 sudo ./dnsp-macos install --metrics-port 9090
 ```
 
-An HTTPS upstream, numeric bootstrap IP and optional CA bundle remain supported:
+The helper also accepts an HTTPS upstream, numeric bootstrap IP and optional CA bundle.
 
 ```sh
 sudo ./dnsp-macos install https://dns.google/dns-query 8.8.8.8 --metrics-port 9090
@@ -119,12 +132,15 @@ See [service and reversible DNS integration](MACOS.md#persistent-launchd-service
 
 ## Upgrading and native validation
 
-Use a fresh folder when upgrading from 4.15.1 or earlier. The earlier GTK
-launcher needed Homebrew. From 4.16.0 the Mac archive contains the native
-monitor, resolver, service helper and two launchers. It includes no Python
-scripts or GTK runtime. The original GTK code and the optional Python feed
-downloader remain in the source repository. Custom `--binary` and `--gtk`
-launches are unsupported in the native app.
+**Upgrading from 4.15.1 or earlier.** Quit the old monitor. Install the new
+DMG or extract the TAR.GZ into a fresh folder to avoid mixing launchers.
+The 4.15.1 monitor required GTK 4 and PyGObject from Homebrew
+(`brew install gtk4 pygobject3`). That step applies only to the older monitor.
+
+From 4.16.0, neither Mac download includes Python scripts or a GTK runtime.
+The original GTK code and the optional Python feed downloader remain in the
+source repository. Custom `--binary` and `--gtk` launches are unsupported
+in the native app.
 
 To build with Apple's developer tools, run `bash scripts/build-macos.sh`
 then `bash scripts/test-native-macos.sh`. CI on both architectures checks

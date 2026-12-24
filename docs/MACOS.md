@@ -1,8 +1,9 @@
 # Native macOS builds
 
-From 4.16.0 the [Finder monitor](MACOS-GUI.md), resolver and service helper
-run without Homebrew. This includes advanced controls. To build on your own Mac
-instead of downloading, see [Install with Homebrew](#install-with-homebrew).
+From 4.16.0 the [Finder monitor](MACOS-GUI.md) uses SwiftUI and Charts for
+all controls, including advanced settings. Both download formats run without
+Homebrew, GTK or Python. To build on your own Mac instead of downloading,
+see [Install with Homebrew](#install-with-homebrew).
 
 DNSProxy uses the same C resolver on macOS, Linux and Windows. Native packages
 are built separately for **Intel (x86-64)** and **Apple Silicon (arm64)**, with
@@ -16,30 +17,45 @@ supported macOS versions and Apple chips.
 
 Open the [latest release's download table](https://github.com/fantuz/DNSProxy/releases/latest#downloads)
 and choose your Mac's architecture. **About This Mac** shows either an Intel
-processor or an Apple chip. Download the corresponding
-`dnsp-modern-VERSION-macos-x86_64.tar.gz` or
-`dnsp-modern-VERSION-macos-arm64.tar.gz` and `SHA256SUMS` from the same release.
-In Terminal, open the download directory and set `archive` to the exact
-filename you downloaded. The placeholder below is for Apple Silicon; replace `VERSION` with the version in your downloaded filename. For Intel, use the exact filename ending in `-macos-x86_64.tar.gz`.
+processor or an Apple chip. Use `x86_64` for Intel or `arm64` for Apple Silicon.
+Download `SHA256SUMS` from the same release as the file you choose.
+
+| Mac | Disk image for 4.16.0 | Full archive for 4.16.0 |
+| --- | --- | --- |
+| Apple Silicon | `dnsp-modern-4.16.0-macos-arm64.dmg` | `dnsp-modern-4.16.0-macos-arm64.tar.gz` |
+| Intel | `dnsp-modern-4.16.0-macos-x86_64.dmg` | `dnsp-modern-4.16.0-macos-x86_64.tar.gz` |
+
+- **DMG** — Choose the disk image to install **DNSProxy.app**. It contains
+  the app with its bundled resolver, the license and an Applications shortcut.
+- **TAR.GZ** — Choose the full archive for the same app plus the standalone
+  `dnsp-modern` resolver, `dnsp-macos` service helper, two launchers and guides.
+
+In Terminal, open the download directory. Replace the example filename with
+the exact filename you downloaded, including the version and extension.
 
 ```sh
-archive='dnsp-modern-VERSION-macos-arm64.tar.gz'
+archive='dnsp-modern-4.16.0-macos-arm64.dmg'
 expected=$(awk -v f="$archive" '$2 == f {print $1}' SHA256SUMS)
 actual=$(shasum -a 256 "$archive") && [ "${actual%% *}" = "$expected" ] && echo "Archive verified"
 ```
 
-Proceed when you see **Archive verified**. In the extracted folder, run
-`shasum -a 256 -c SHA256SUMS` to check the individual files.
+Proceed only when you see **Archive verified**.
 
-**First launch.** Starting with 4.15.1, official Intel and Apple Silicon
-release downloads include a Developer ID signed and notarized **DNSProxy.app**.
-Move the app to Applications and double-click it. From 4.16.0 the native
-monitor opens directly. Choose a local resolver on port 5300 or connect to
-an existing resolver's metrics on port 9090. The older 4.15.1
-monitor requires GTK. See the [monitor guide](MACOS-GUI.md) for migration.
-If macOS cannot verify the
-app, resolver or service helper, stop and [check the signatures and app
-ticket](#download-approval-and-signing).
+- **DMG** — Check the [image signature and ticket](#download-approval-and-signing),
+  open the disk image and drag **DNSProxy.app** to **Applications**. Eject the
+  image before opening the installed app.
+- **TAR.GZ** — Extract the archive into a fresh folder. Run
+  `shasum -a 256 -c SHA256SUMS` inside that folder to check the individual files
+  against the enclosed manifest. [Check the signatures](#download-approval-and-signing).
+  Open the app there or copy it to **Applications**. Keep the original app next
+  to **Start-DNSProxy-GUI.command** if you use that launcher.
+
+**First launch.** Double-click **DNSProxy.app**. From 4.16.0 the native
+monitor opens directly. Choose **Start resolver** to listen on port 5300 or
+**Connect to existing resolver** to read its metrics on port 9090 by default.
+The [monitor guide](MACOS-GUI.md) covers settings and migration from the
+4.15.1 GTK monitor. If macOS cannot verify the app, resolver or service
+helper, stop and [check the signatures and app ticket](#download-approval-and-signing).
 
 **Earlier releases and command scripts.** The separate `.command` launchers
 are shell scripts. macOS can prompt for them individually, even on a
@@ -133,7 +149,7 @@ Match what you see. Each row assumes you verified the archive as described above
 | A warning about an older ad-hoc build or a separate `.command` launcher | macOS checks each downloaded item individually | For a verified item you trust, follow the [per-item approval steps](#download-and-start) |
 | **DNSProxy is damaged and can't be opened** | An incomplete or altered download, or a copy macOS refuses to run | Download again, verify the checksum, then run `codesign --verify --deep --strict --verbose=2 /Applications/DNSProxy.app`. If the check fails, discard the copy. If it passes, the files match their signature and the refusal comes from Gatekeeper policy: report it with the details below |
 | **You can't use this version of the application with this version of macOS**, or the Mac is not supported | macOS older than 15, or the archive for the other processor | Check **About This Mac** and use the matching archive. The packages require macOS 15 or newer |
-| A launcher asks for GTK or Python | You may have opened an older copy | Check the app version. Extract 4.16.0 or later into an empty folder and open that copy directly |
+| A launcher asks for GTK or Python | You may have opened an older copy | Check the app version. Install the 4.16.0 or later DMG or extract its TAR.GZ into a fresh folder and open that copy directly |
 | The native monitor quits on launch | Startup failed before the window opened | Confirm the release, architecture and signature. Run `/Applications/DNSProxy.app/Contents/MacOS/DNSProxy` in Terminal without arguments and report the error after removing private details |
 
 <a id="approving-a-verified-folder-at-once"></a>
@@ -160,7 +176,8 @@ sudo ./dnsp-modern -l 127.0.0.1 -l ::1 -p 53 --bootstrap-address 1.1.1.1 --cache
 
 ## Persistent launchd service
 
-From the extracted bundle, install the service explicitly:
+To install a system service, use the helper in the extracted TAR.GZ.
+The DMG does not include the standalone service helper.
 
 ```sh
 sudo ./dnsp-macos install
@@ -255,15 +272,35 @@ resolver, so it can be moved to `~/Applications` on its own. From 4.16.0,
 the entire Finder window uses SwiftUI and Charts, including advanced controls.
 [Desktop setup](MACOS-GUI.md)
 
-From release 4.15.1, the Intel and Apple Silicon downloads each include
+From release 4.15.1, the Intel and Apple Silicon TAR.GZ archives each include
 three Developer ID signed components. Apple checks **DNSProxy.app**, the
 standalone **dnsp-modern** resolver and the **dnsp-macos** service helper
 together. Only the app has a stapled ticket for offline verification.
 The standalone executables may need network access for macOS to check
 their notarization status.
 
-After [verifying the archive](#download-and-start), check the extracted
-files before moving the app. The `stapler` command requires Xcode.
+After [verifying the download](#download-and-start), use the checks for
+your package. The `stapler` command requires Xcode.
+
+**Disk image.** From 4.16.0, each DMG has a separate Developer ID signature
+and stapled ticket. With `archive` set to the downloaded DMG filename, run
+
+```sh
+hdiutil verify "$archive"
+codesign --verify --strict --verbose=2 "$archive"
+xcrun stapler validate "$archive"
+spctl --assess --type open --context context:primary-signature --verbose=2 "$archive"
+```
+
+After copying the app and ejecting the image, check the installed copy.
+
+```sh
+codesign --verify --deep --strict --verbose=2 /Applications/DNSProxy.app
+xcrun stapler validate /Applications/DNSProxy.app
+spctl --assess --type execute --verbose=2 /Applications/DNSProxy.app
+```
+
+**Full archive.** Check the extracted files before moving the app.
 
 ```sh
 grep '^Signing:' BUILD-INFO.txt
@@ -283,11 +320,13 @@ signed test packages with or without notarization. Check `BUILD-INFO.txt`
 for the signing status when available.
 
 **Interactive acceptance test.** On a clean Mac of each architecture,
-download the candidate in Safari, verify the checksum and extract it in
-Finder. Before installing any desktop dependencies, open the app, start and
-stop its bundled resolver, then reopen the app. Record the version, CPU
-architecture and any alert wording. CI checks LaunchServices startup and
-app signatures separately. This test exercises a real downloaded copy.
+download both candidates in Safari and verify their checksums. Test each
+format separately without installing Homebrew, GTK or Python. For the DMG,
+copy the app and eject the volume. For the TAR.GZ, extract the archive in
+Finder. In each copy, start and stop the bundled resolver, then quit and
+reopen the app. Record the version, CPU architecture and any alert wording.
+CI checks LaunchServices startup and app signatures separately. This test
+exercises a real downloaded copy.
 
 ## Build and validation
 

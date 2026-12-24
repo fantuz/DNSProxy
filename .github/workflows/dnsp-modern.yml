@@ -478,7 +478,7 @@ jobs:
           PY
 
   notarize:
-    name: Sign and notarize both tested macOS archives
+    name: Sign and notarize both tested macOS archives and disk images
     outputs:
       artifact: ${{ steps.apple.outputs.artifact-id }}
     if: >-
@@ -496,7 +496,8 @@ jobs:
     permissions:
       contents: read
     runs-on: macos-15-intel
-    timeout-minutes: 85
+    # Four sequential Apple submissions, each with a 30-minute timeout.
+    timeout-minutes: 135
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -514,7 +515,7 @@ jobs:
           STAGED_COMMIT: ${{ needs.plan.outputs.staged_release_commit }}
           REQUESTED_VERSION: ${{ inputs.release_version }}
         run: bash scripts/stage-apple-release.sh
-      - name: Sign, submit to Apple and verify each extracted archive
+      - name: Sign, submit to Apple and verify each extracted archive and mounted image
         env:
           DNSP_APPLE_MODE: notarize
           DNSP_APPLE_RELEASE: ${{ needs.plan.outputs.commit }}
@@ -533,6 +534,8 @@ jobs:
           path: |
             signed/*.tar.gz
             signed/*.tar.gz.sha256
+            signed/*.dmg
+            signed/*.dmg.sha256
             signed/notarization-*.json
           if-no-files-found: error
           retention-days: 7
@@ -565,11 +568,11 @@ jobs:
           artifact-ids: ${{ needs.notarize.outputs.artifact }}
           merge-multiple: true
           path: signed
-      - name: Require both Apple acceptances before generating release checksums
+      - name: Require four Apple acceptances before generating release checksums
         env:
           RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
         run: python3 scripts/promote-notarized.py signed release-assets "$RELEASE_COMMIT"
-      - name: Publish Linux packages, Windows installers and ZIPs, macOS archives, and checksums
+      - name: Publish Linux packages, Windows installers and ZIPs, macOS archives and disk images, and checksums
         id: release
         shell: bash
         env:

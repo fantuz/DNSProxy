@@ -18,7 +18,7 @@ LINK = re.compile(r"(?<=\]\()[^)\s]+(?=\))")
 
 
 def downloads(version, repository, *, macos=True, windows_arm64=True, gui=True,
-              windows_installer=True, windows_gui=True):
+              windows_installer=True, windows_gui=True, disk_images=None):
     if not re.fullmatch(VERSION, version):
         raise ValueError("Expected a MAJOR.MINOR.PATCH release version")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
@@ -60,17 +60,34 @@ def downloads(version, repository, *, macos=True, windows_arm64=True, gui=True,
                   "Keep the EXE, DLLs and certificate bundle together. "
                   f"[Windows setup and verification]({docs}/docs/WINDOWS.md#download-and-start)", ""])
     if macos:
-        links = [asset(label, f"dnsp-modern-{version}-macos-{arch}.tar.gz")
-                 for label, arch in (("Apple Silicon TAR.GZ", "arm64"), ("Intel TAR.GZ", "x86_64"))]
-        lines.extend(["**macOS 15 or later** · " + " · ".join(links), ""])
-        # Keep the original launcher instructions when refreshing older releases.
-        launcher = ("DNSProxy.app" if tuple(map(int, version.split("."))) >= (4, 15, 1)
-                    else "Start-DNSProxy-GUI.command")
-        monitor = ("For the monitor, install the runtime with `brew install gtk4 pygobject3` and open "
-                   f"**{launcher}**. " if windows_gui else "")
-        if tuple(map(int, version.split("."))) >= (4, 16, 0):
+        numbers = tuple(map(int, version.split(".")))
+        native = numbers >= (4, 16, 0)
+        # Preview new releases with images. Historical refreshes use the
+        # actual asset list and must never invent a link.
+        if disk_images is None:
+            disk_images = native
+        if disk_images:
+            row("macOS 15 or later", "Apple Silicon", "Intel")
+            row("---", "---", "---")
+            for label, kind, ext in (("Desktop monitor", "DMG", "dmg"),
+                                     ("Full archive with CLI and service helper", "TAR.GZ", "tar.gz")):
+                row(label, *(asset(kind, f"dnsp-modern-{version}-macos-{arch}.{ext}")
+                             for arch in ("arm64", "x86_64")))
+            lines.extend(["", "Verify the DMG, open it and drag **DNSProxy.app** to **Applications**. "
+                          "Eject the image before launching the app. The full archive includes the "
+                          "same signed and notarized app, the CLI and the service helper.", ""])
+        else:
+            links = [asset(label, f"dnsp-modern-{version}-macos-{arch}.tar.gz")
+                     for label, arch in (("Apple Silicon TAR.GZ", "arm64"), ("Intel TAR.GZ", "x86_64"))]
+            lines.extend(["**macOS 15 or later** · " + " · ".join(links), ""])
+        if native:
             monitor = ("Open **DNSProxy.app** for the native monitor without Homebrew. "
                        f"The [advanced controls]({docs}/docs/MACOS-GUI.md) are native too. ")
+        else:
+            # Keep the original launcher and GTK instructions for historical downloads.
+            launcher = "DNSProxy.app" if numbers >= (4, 15, 1) else "Start-DNSProxy-GUI.command"
+            monitor = ("For the monitor, install the runtime with `brew install gtk4 pygobject3` and open "
+                       f"**{launcher}**. " if windows_gui else "")
         lines.extend(["Verify the archive before extracting it. **Start-DNSProxy.command** starts the "
                       f"resolver on local port 5053. {monitor}The [macOS guide]({docs}/docs/MACOS.md"
                       "#download-and-start) covers verification, first launch and system DNS.", ""])
@@ -149,7 +166,8 @@ def validate(notes, repository, tag, available, *, root=None, previous_tag=None)
 
 
 def render(version, repository, assets=None, previous_tag=None, root=ROOT):
-    block, expected = downloads(version, repository)
+    images = True if assets and any(name.endswith(".dmg") for name in assets) else None
+    block, expected = downloads(version, repository, disk_images=images)
     tag = f"v{version}-modern"
     source = root / "docs" / "releases" / f"{version}.md"
     content = source.read_text(encoding="utf-8").strip() if source.is_file() else ""
@@ -189,12 +207,16 @@ def refresh(release, repository):
     # Older releases have no macOS packages. Never add broken links to them;
     # if either architecture is present, require the complete pair.
     macos = any(name.endswith(("-macos-x86_64.tar.gz", "-macos-arm64.tar.gz")) for name in available)
+    disk_images = any(asset["name"].endswith(".dmg") for asset in release["assets"])
+    if disk_images and not macos:
+        raise ValueError("Release is missing macOS archives")
     windows_arm64 = any(name.endswith('-windows-arm64-poc.zip') for name in available)
     gui = any(name.startswith(("dnsp-modern-gui_", "dnsp-modern-gui-")) for name in available)
     windows_installer = any(name.endswith(('-windows-amd64-setup.exe', '-windows-arm64-setup.exe')) for name in available)
     windows_gui = any(name.endswith(('-gui-setup.exe', '-gui-sources.zip')) for name in available)
     block, expected = downloads(match.group(1), repository, macos=macos, windows_arm64=windows_arm64,
-                                gui=gui, windows_installer=windows_installer, windows_gui=windows_gui)
+                                gui=gui, windows_installer=windows_installer, windows_gui=windows_gui,
+                                disk_images=disk_images)
     missing = expected - available
     if missing:
         raise ValueError("Release is missing downloads: " + ", ".join(sorted(missing)))
