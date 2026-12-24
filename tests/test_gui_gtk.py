@@ -329,7 +329,9 @@ class GuiTests(unittest.TestCase):
                 ok, bounds = button.compute_bounds(strip)
                 self.assertTrue(ok)
                 self.assertGreater(bounds.get_height(), 0)
-                self.assertLessEqual(bounds.get_y() + bounds.get_height(), status.get_y())
+                self.assertLessEqual(
+                    bounds.get_y() + bounds.get_height(), status.get_y()
+                )
 
     def test_time_axis_gaps_and_balanced_panels(self):
         self.window.pause.set_active(True)
