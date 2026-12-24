@@ -18,8 +18,13 @@ Install Homebrew, then run:
 brew install gtk4 pygobject3
 ```
 
-Download the native DNSProxy archive matching the Mac's processor from release
-4.10.0 or later and verify it against that release's `SHA256SUMS`. CI artifacts
+Download the package matching the Mac's processor and
+[verify it against that release's `SHA256SUMS`](MACOS.md#download-and-start).
+If you selected the DMG, open it, drag **DNSProxy.app** to **Applications**,
+eject the image and open the installed copy. The app uses its embedded
+resolver and monitor code. It does not need files from the TAR.GZ.
+
+For the full TAR.GZ, the native desktop launcher is available since 4.10.0. CI artifacts
 also provide the archives with accompanying checksum files. Extract
 the complete archive. Keep `gui/`, `dnsp-modern` and
 `Start-DNSProxy-GUI.command` together. The archive's

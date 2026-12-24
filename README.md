@@ -82,12 +82,13 @@ and Start Menu entries, with optional configurable Windows service registration.
 The Windows guide distinguishes resolver/service setup, bundled desktop setup,
 portable ZIPs and CI artifacts.
 
-On **macOS 15 or later**, choose the **Intel** or **Apple Silicon** archive,
-[verify it against `SHA256SUMS`](docs/MACOS.md#download-and-start) and extract
-it into its own folder. Run **Start-DNSProxy.command** for a local resolver on
-port **5053**. Both architectures use Apple's system libcurl and run without
-Homebrew or Rosetta. For the optional monitor, install its
-[GTK runtime](docs/MACOS-GUI.md) and open **DNSProxy.app**.
+On **macOS 15 or later**, choose the **Intel** or **Apple Silicon** download and
+[verify it against `SHA256SUMS`](docs/MACOS.md#download-and-start).
+For the monitor, install the [GTK runtime](docs/MACOS-GUI.md), open the DMG
+when available and drag **DNSProxy.app** to **Applications**.
+The full TAR.GZ also includes the standalone tools. Extract it and run
+**Start-DNSProxy.command** for a local resolver on port **5053**.
+The resolver uses Apple's system libcurl and runs without Homebrew or Rosetta.
 
 Starting with [4.15.1](docs/releases/4.15.1.md), the release app, resolver and
 service helper are signed with Developer ID and submitted together for Apple
@@ -790,10 +791,11 @@ Merging a new `VERSION` into protected `master` starts a release build.
 Publication requires the Linux package matrix, sanitizers, native Windows
 and macOS tests, Windows desktop installer checks and container checks to pass.
 A maintainer must approve the [Apple signing job](docs/APPLE-SIGNING.md).
-Both Mac archives must pass notarization and verification before publication.
+Both Mac archives and their separately signed disk images must pass
+notarization and verification before publication.
 The publishing workflow requires eight Linux daemon packages, four architecture-independent
 GUI packages, two Windows ZIPs, two service setup EXEs, two desktop setup EXEs,
-two matching desktop-runtime source ZIPs and two macOS archives,
+two matching desktop-runtime source ZIPs, two macOS archives and two DMGs,
 all covered by `SHA256SUMS`. See the
 [packaging guide](packaging/README-packaging.md) for installation, local
 builds, and manual release recovery.

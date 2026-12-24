@@ -18,11 +18,19 @@ supported macOS versions and Apple chips.
 
 Open the [latest release's download table](https://github.com/fantuz/DNSProxy/releases/latest#downloads)
 and choose your Mac's architecture. **About This Mac** shows either an Intel
-processor or an Apple chip. Download the corresponding
-`dnsp-modern-VERSION-macos-x86_64.tar.gz` or
-`dnsp-modern-VERSION-macos-arm64.tar.gz` and `SHA256SUMS` from the same release.
+processor or an Apple chip. Use `x86_64` for Intel or `arm64` for Apple Silicon.
+Download `SHA256SUMS` from the same release as the file you choose.
+
+- **Desktop monitor** — choose the DMG when available. It contains
+  **DNSProxy.app**, its bundled resolver, the license and an Applications
+  shortcut. Install the [Homebrew GTK runtime](MACOS-GUI.md).
+- **Full archive** — choose the TAR.GZ for the same app plus both standalone
+  tools, console launchers, source modules and guides. The command-line
+  resolver and service helper work without Homebrew.
+
 In Terminal, open the download directory and set `archive` to the exact
-filename you downloaded. The placeholder below is for Apple Silicon; replace `VERSION` with the version in your downloaded filename. For Intel, use the exact filename ending in `-macos-x86_64.tar.gz`.
+filename you downloaded, including `.dmg` or `.tar.gz`. Replace `VERSION` with
+the version in your filename.
 
 ```sh
 archive='dnsp-modern-VERSION-macos-arm64.tar.gz'
@@ -30,8 +38,11 @@ expected=$(awk -v f="$archive" '$2 == f {print $1}' SHA256SUMS)
 actual=$(shasum -a 256 "$archive") && [ "${actual%% *}" = "$expected" ] && echo "Archive verified"
 ```
 
-Proceed when you see **Archive verified**. In the extracted folder, run
-`shasum -a 256 -c SHA256SUMS` to check the individual files.
+Proceed when you see **Archive verified**. For a DMG, check the
+[image signature and ticket](#download-approval-and-signing), open the disk
+image and drag **DNSProxy.app** to **Applications**. Eject the image and
+launch the app from Applications. For a TAR.GZ, extract the archive and run
+`shasum -a 256 -c SHA256SUMS` in the extracted folder to check individual files.
 
 **First launch.** Starting with 4.15.1, official Intel and Apple Silicon
 release downloads include a Developer ID signed and notarized **DNSProxy.app**.
@@ -264,15 +275,35 @@ resolver, so it can be moved to `~/Applications` on its own. The desktop screen
 uses the Homebrew GTK runtime. The console launcher works with the system
 libraries already on the Mac. [Desktop setup](MACOS-GUI.md)
 
-From release 4.15.1, the Intel and Apple Silicon downloads each include
+From release 4.15.1, the Intel and Apple Silicon TAR.GZ archives each include
 three Developer ID signed components. Apple checks **DNSProxy.app**, the
 standalone **dnsp-modern** resolver and the **dnsp-macos** service helper
 together. Only the app has a stapled ticket for offline verification.
 The standalone executables may need network access for macOS to check
 their notarization status.
 
-After [verifying the archive](#download-and-start), check the extracted
-files before moving the app. The `stapler` command requires Xcode.
+After [verifying the download](#download-and-start), use the checks for
+your package. The `stapler` command requires Xcode.
+
+**Disk image.** Each DMG also has a separate Developer ID signature and
+stapled ticket. With `archive` set to the downloaded DMG filename, run
+
+```sh
+hdiutil verify "$archive"
+codesign --verify --strict --verbose=2 "$archive"
+xcrun stapler validate "$archive"
+spctl --assess --type open --context context:primary-signature --verbose=2 "$archive"
+```
+
+After copying the app and ejecting the image, check the installed copy.
+
+```sh
+codesign --verify --deep --strict --verbose=2 /Applications/DNSProxy.app
+xcrun stapler validate /Applications/DNSProxy.app
+spctl --assess --type execute --verbose=2 /Applications/DNSProxy.app
+```
+
+**Full archive.** Check the extracted files before moving the app.
 
 ```sh
 grep '^Signing:' BUILD-INFO.txt
@@ -292,8 +323,9 @@ signed test packages with or without notarization. Check `BUILD-INFO.txt`
 for the signing status when available.
 
 **Interactive acceptance test.** On a clean Mac of each architecture,
-download the candidate in Safari, verify the checksum and extract it in
-Finder. With the desktop dependencies installed, open the app, start and
+download each candidate in Safari and verify the checksum. Test the
+archive and the DMG separately. For the DMG, copy the app and eject the
+volume before opening it. With the desktop dependencies installed, start and
 stop its bundled resolver, then reopen the app. Record the version, CPU
 architecture and any alert wording. CI checks LaunchServices startup and
 app signatures separately. This test exercises a real downloaded copy.

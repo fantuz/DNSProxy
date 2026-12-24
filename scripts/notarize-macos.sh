@@ -17,12 +17,29 @@ version=$(cat VERSION)
 [[ $arch == arm64 || $arch == x86_64 ]] || fail 'unsupported architecture'
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'invalid version'
 archive="dnsp-modern-$version-macos-$arch.tar.gz"
+image="dnsp-modern-$version-macos-$arch.dmg"
 mkdir -p signed
-[[ ! -e signed/$archive && ! -e signed/$archive.sha256 ]] || fail 'signed output already exists'
+for output in "$archive" "$archive.sha256" "$image" "$image.sha256" \
+              "notarization-$arch.json" "notarization-$arch-dmg.json"; do
+    [[ ! -e signed/$output && ! -L signed/$output ]] || fail 'signed output already exists'
+done
 
 # Copy into private scratch space. The ad-hoc build and its hashes stay untouched.
 work=$(mktemp -d "$PWD/signed/.work.XXXXXXXX")
-trap 'rm -rf "$work"' EXIT
+mountpoint=
+detach() {
+    [[ -n $mountpoint ]] || return 0
+    hdiutil detach "$mountpoint" || hdiutil detach -force "$mountpoint" || return 1
+    mountpoint=
+}
+cleanup() {
+    # Never remove a directory tree if the volume could still be mounted.
+    detach || fail 'could not unmount the verification image'
+    rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 bundle="$work/DNSProxy"
 [[ -z $(find "$stage" ! -type f ! -type d -print) ]] || fail 'unexpected link or special file'
 cp -R "$stage" "$bundle"
@@ -31,6 +48,9 @@ manifest "$bundle" > "$work/input"
 cmp "$work/input" "$bundle/SHA256SUMS" || fail 'staged checksums do not match'
 info="$bundle/BUILD-INFO.txt"
 commit=$(git rev-parse HEAD)
+if [[ -n ${DNSP_APPLE_RELEASE:-} ]]; then
+    [[ $DNSP_APPLE_MODE == notarize && $DNSP_APPLE_RELEASE == "$commit" ]] || fail 'wrong release revision or mode'
+fi
 for line in "DNSProxy $version" "Source commit: $commit" "Architecture: $arch" 'Compilation profile: release'; do
     grep -Fxq "$line" "$info" || fail "wrong staged build ($line)"
 done
@@ -41,17 +61,36 @@ for item in dnsp-modern dnsp-macos DNSProxy.app/Contents/MacOS/DNSProxy; do
     [[ $(lipo -archs "$bundle/$item") == "$arch" ]] || fail "wrong architecture for $item"
 done
 
+verify_signature() {
+    local details
+    codesign --verify --strict -R="anchor apple generic and certificate leaf = H\"$APPLE_SIGN_ID\"" "$1"
+    details=$(codesign --display --verbose=4 "$1" 2>&1)
+    grep -q '^Authority=Developer ID Application: ' <<< "$details" || fail "wrong certificate for $1"
+    grep -Fxq "TeamIdentifier=$APPLE_TEAM_ID" <<< "$details" || fail "wrong team for $1"
+    grep -Eq '^Timestamp=.+' <<< "$details" || fail "no secure timestamp for $1"
+    # Hardened runtime applies to executable code, not to the disk image.
+    if [[ $1 != *.dmg ]]; then
+        grep -Eq 'flags=.*\(.*runtime.*\)' <<< "$details" || fail "no hardened runtime for $1"
+    fi
+}
+
 verify() {
-    local item details
+    local item
     for item in dnsp-modern dnsp-macos "$nested" DNSProxy.app; do
-        codesign --verify --strict -R="anchor apple generic and certificate leaf = H\"$APPLE_SIGN_ID\"" "$1/$item"
-        details=$(codesign --display --verbose=4 "$1/$item" 2>&1)
-        grep -q '^Authority=Developer ID Application: ' <<< "$details" || fail "wrong certificate for $item"
-        grep -Fxq "TeamIdentifier=$APPLE_TEAM_ID" <<< "$details" || fail "wrong team for $item"
-        grep -Eq '^Timestamp=.+' <<< "$details" || fail "no secure timestamp for $item"
-        grep -Eq 'flags=.*\(.*runtime.*\)' <<< "$details" || fail "no hardened runtime for $item"
+        verify_signature "$1/$item"
     done
     codesign --verify --deep --strict "$1/DNSProxy.app"
+}
+
+submit() {
+    local id result
+    xcrun notarytool submit "$1" --keychain-profile dnsproxy-notary \
+        --keychain "$APPLE_KEYCHAIN" --wait --timeout 30m --output-format json > "$work/result"
+    id=$(plutil -extract id raw -o - "$work/result")
+    result=$(plutil -extract status raw -o - "$work/result")
+    [[ $id =~ ^[a-fA-F0-9-]{36}$ && $result == Accepted ]] || fail "submission $id status $result"
+    echo "Accepted submission $id" >&2
+    submission_id=$id
 }
 
 # Sign leaf code first. Reuse the exact signed resolver inside the Finder app.
@@ -69,12 +108,8 @@ if [[ $DNSP_APPLE_MODE == notarize ]]; then
     mkdir "$work/submit"
     cp -R "$app" "$bundle/dnsp-modern" "$bundle/dnsp-macos" "$work/submit/"
     ditto -c -k --keepParent "$work/submit" "$work/submission.zip"
-    xcrun notarytool submit "$work/submission.zip" --keychain-profile dnsproxy-notary \
-        --keychain "$APPLE_KEYCHAIN" --wait --timeout 30m --output-format json > "$work/result"
-    id=$(plutil -extract id raw -o - "$work/result")
-    result=$(plutil -extract status raw -o - "$work/result")
-    [[ $id =~ ^[a-fA-F0-9-]{36}$ && $result == Accepted ]] || fail "submission $id status $result"
-    echo "Accepted submission $id"
+    submit "$work/submission.zip"
+    app_id=$submission_id
     xcrun stapler staple "$app"
     xcrun stapler validate "$app"
     status='Developer ID Application signed. Apple notarization accepted. DNSProxy.app has a stapled ticket.'
@@ -103,10 +138,55 @@ mkdir "$work/check"
 tar -xzf "$work/$archive" -C "$work/check"
 (cd "$work/check" && shasum -a 256 -c SHA256SUMS)
 verify "$work/check"
+outputs=("$archive" "$archive.sha256")
 if [[ $DNSP_APPLE_MODE == notarize ]]; then
     xcrun stapler validate "$work/check/DNSProxy.app"
     read -r digest _ < "$work/$archive.sha256"
     printf '{"id":"%s","status":"Accepted","commit":"%s","arch":"%s","sha256":"%s"}\n' \
-        "$id" "$commit" "$arch" "$digest" > "signed/notarization-$arch.json"
+        "$app_id" "$commit" "$arch" "$digest" > "$work/notarization-$arch.json"
+    outputs+=("notarization-$arch.json")
 fi
-mv "$work/$archive" "$work/$archive.sha256" signed/
+
+# Only protected releases add an image. Use the app extracted from the final
+# checked tarball so its nested resolver, signature and ticket stay identical.
+if [[ -n ${DNSP_APPLE_RELEASE:-} ]]; then
+    dmg="$work/$image"
+    mkdir "$work/contents"
+    ditto "$work/check/DNSProxy.app" "$work/contents/DNSProxy.app"
+    cp "$work/check/LICENSE" "$work/contents/LICENSE"
+    ln -s /Applications "$work/contents/Applications"
+    hdiutil create -volname "DNSProxy $version $arch" -srcfolder "$work/contents" \
+        -fs HFS+ -format UDZO "$dmg"
+    codesign --force --sign "$APPLE_SIGN_ID" --keychain "$APPLE_KEYCHAIN" --timestamp \
+        --identifier "io.github.fantuz.DNSProxy.image.$arch" "$dmg"
+    verify_signature "$dmg"
+    submit "$dmg"
+    [[ $submission_id != "$app_id" ]] || fail 'reused app submission ID for disk image'
+    xcrun stapler staple "$dmg"
+    xcrun stapler validate "$dmg"
+    verify_signature "$dmg"
+    hdiutil verify "$dmg"
+    spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
+
+    mountpoint="$work/mounted"
+    hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mountpoint" "$dmg"
+    mounted_app="$mountpoint/DNSProxy.app"
+    [[ -L $mountpoint/Applications && $(readlink "$mountpoint/Applications") == /Applications ]] ||
+        fail 'invalid Applications link'
+    cmp "$work/check/LICENSE" "$mountpoint/LICENSE"
+    [[ -z $(find "$mounted_app" ! -type f ! -type d -print) ]] || fail 'unexpected link in mounted app'
+    diff -qr "$work/check/DNSProxy.app" "$mounted_app" || fail 'mounted app differs from tested archive'
+    verify_signature "$mountpoint/$nested"
+    verify_signature "$mounted_app"
+    codesign --verify --deep --strict "$mounted_app"
+    xcrun stapler validate "$mounted_app"
+    spctl --assess --type execute --verbose=2 "$mounted_app"
+    detach || fail 'could not unmount the verification image'
+
+    (cd "$work" && shasum -a 256 "$image" > "$image.sha256" && shasum -a 256 -c "$image.sha256")
+    read -r image_digest _ < "$work/$image.sha256"
+    printf '{"id":"%s","status":"Accepted","commit":"%s","arch":"%s","sha256":"%s","archive_sha256":"%s"}\n' \
+        "$submission_id" "$commit" "$arch" "$image_digest" "$digest" > "$work/notarization-$arch-dmg.json"
+    outputs+=("$image" "$image.sha256" "notarization-$arch-dmg.json")
+fi
+for output in "${outputs[@]}"; do mv "$work/$output" signed/; done

@@ -29,7 +29,11 @@ case $name in
         path=${!#}
         case $1 in
             --force)
-                [[ $* == *"--sign $APPLE_SIGN_ID --keychain $APPLE_KEYCHAIN --options runtime --timestamp"* ]]
+                if [[ $path == *.dmg ]]; then
+                    [[ $* == *"--sign $APPLE_SIGN_ID --keychain $APPLE_KEYCHAIN --timestamp"* ]]
+                else
+                    [[ $* == *"--sign $APPLE_SIGN_ID --keychain $APPLE_KEYCHAIN --options runtime --timestamp"* ]]
+                fi
                 echo "sign ${path##*/}" >> "$LOG"
                 if [[ -d $path ]]; then
                     cmp "$path/../dnsp-modern" "$path/Contents/Helpers/dnsp-modern"
@@ -39,47 +43,111 @@ case $name in
             --display)
                 echo 'Authority=Developer ID Application: Mock'
                 echo "TeamIdentifier=${TEAM:-$APPLE_TEAM_ID}"
-                echo 'CodeDirectory flags=0x10000(runtime)'
+                if [[ $path != *.dmg ]]; then echo 'CodeDirectory flags=0x10000(runtime)'; fi
                 if [[ $FAULT != timestamp ]]; then echo 'Timestamp=Jan 1, 2026'; fi ;;
             --verify)
                 [[ $* == *--deep* || $* == *"certificate leaf = H\"$APPLE_SIGN_ID\""* ]]
+                if [[ $path == *.dmg && $FAULT == image-signature ]]; then echo bad-signature; exit 1; fi
                 if [[ -d $path ]]; then path="$path/Contents/MacOS/DNSProxy"; fi
                 grep -q signed "$path" ;;
             *) exit 2 ;;
         esac ;;
     ditto)
-        [[ -f $4/dnsp-modern && -f $4/dnsp-macos && -d $4/DNSProxy.app ]]
-        touch "$5" ;;
+        if [[ $1 == -c ]]; then
+            [[ -f $4/dnsp-modern && -f $4/dnsp-macos && -d $4/DNSProxy.app ]]
+            touch "$5"
+        else
+            [[ $1 == */check/DNSProxy.app && -f $1/Contents/CodeResources ]]
+            cp -R "$1" "$2"
+        fi ;;
+    hdiutil)
+        echo "hdiutil $1" >> "$LOG"
+        case "$1" in
+            create)
+                [[ $* == *"-fs HFS+ -format UDZO"* && $4 == -srcfolder ]]
+                [[ -f $5/DNSProxy.app/Contents/CodeResources && -f $5/LICENSE ]]
+                [[ -L $5/Applications && $(readlink "$5/Applications") == /Applications ]]
+                echo image > "${!#}" ;;
+            verify) grep -q ticket "$2" ;;
+            attach)
+                [[ $* == *"-readonly -nobrowse -noautoopen -mountpoint"* && $7 == *.dmg ]]
+                cp -R "${7%/*}/contents" "$6"
+                if [[ $FAULT == image-tamper ]]; then echo changed >> "$6/DNSProxy.app/Contents/MacOS/DNSProxy"; fi
+                if [[ $FAULT == image-link ]]; then mv "$6/Applications" "$6/unexpected"; fi ;;
+            detach)
+                [[ ${!#} == */mounted && -d ${!#} ]]
+                if [[ $FAULT == image-busy && $2 != -force ]]; then exit 1; fi ;;
+            *) exit 2 ;;
+        esac ;;
+    spctl)
+        echo "spctl $3" >> "$LOG"
+        [[ $1 == --assess && $2 == --type ]]
+        if [[ $3 == open ]]; then
+            [[ $* == *"--context context:primary-signature"* && ${!#} == *.dmg ]]
+            if [[ $FAULT == image-gate ]]; then echo gate-failed; exit 1; fi
+        else
+            [[ $3 == execute && ${!#} == */mounted/DNSProxy.app ]]
+            if [[ $FAULT == app-gate ]]; then echo gate-failed; exit 1; fi
+        fi ;;
     xcrun)
         echo "$1 $2" >> "$LOG"
         case "$1 $2" in
             "notarytool submit")
                 [[ -f $3 && $* == *"--keychain-profile dnsproxy-notary --keychain $APPLE_KEYCHAIN --wait"* ]]
-                echo 'mock response' ;;
+                if [[ $3 == *.dmg ]]; then
+                    grep -q signed "$3"
+                    echo image
+                else
+                    echo app
+                fi ;;
             "notarytool store-credentials") [[ -s ${7} ]] ;;
-            "stapler staple") touch "$3/Contents/CodeResources" ;;
-            "stapler validate") [[ -f $3/Contents/CodeResources ]] ;;
+            "stapler staple")
+                if [[ $3 == *.dmg ]]; then echo ticket >> "$3"; else touch "$3/Contents/CodeResources"; fi ;;
+            "stapler validate")
+                if [[ $3 == *.dmg ]]; then
+                    if [[ $FAULT == image-ticket ]]; then echo invalid-ticket; exit 1; fi
+                    grep -q ticket "$3"
+                else
+                    [[ -f $3/Contents/CodeResources ]]
+                fi ;;
             *) exit 2 ;;
         esac ;;
     plutil)
         [[ $1 == -extract && -s $6 ]]
         case "$2" in
-            id) echo 12345678-1234-1234-1234-123456789012 ;;
-            status) echo "${RESULT:-Accepted}" ;;
+            id)
+                if [[ $(cat "$6") == image && $FAULT != image-id ]]; then
+                    echo 12345678-1234-1234-1234-123456789013
+                else
+                    echo 12345678-1234-1234-1234-123456789012
+                fi ;;
+            status)
+                if [[ $(cat "$6") == image && $FAULT == image-rejected ]]; then
+                    echo Invalid
+                else
+                    echo "${RESULT:-Accepted}"
+                fi ;;
             *) exit 2 ;;
         esac ;;
     *) exit 2 ;;
 esac
 SH
 chmod +x mock
-for cmd in git uname lipo codesign xcrun ditto plutil; do cp mock "bin/$cmd"; done
+for cmd in git uname lipo codesign xcrun ditto plutil hdiutil spctl; do cp mock "bin/$cmd"; done
 
 trial() {
     export ARCH=$1 DNSP_APPLE_MODE=$2 FAULT=$3
     local stage='Mac payload' app='Mac payload/DNSProxy.app/Contents' archive="dnsp-modern-1.2.3-macos-$ARCH.tar.gz"
+    local image="dnsp-modern-1.2.3-macos-$ARCH.dmg"
+    if [[ ${4:-} == release ]]; then
+        export DNSP_APPLE_RELEASE=TESTHEAD
+        mkdir "release $ARCH $FAULT"
+        cp -R scripts VERSION "release $ARCH $FAULT/"
+        cd "release $ARCH $FAULT"
+    fi
     : > "$LOG"
     mkdir -p "$app/Helpers" "$app/MacOS"
-    for f in dnsp-modern dnsp-macos START-HERE.txt MACOS.md MACOS-GUI.md; do echo mock > "$stage/$f"; done
+    for f in dnsp-modern dnsp-macos START-HERE.txt MACOS.md MACOS-GUI.md LICENSE; do echo mock > "$stage/$f"; done
     cp "$stage/dnsp-modern" "$app/Helpers/"
     echo launcher > "$app/MacOS/DNSProxy"
     printf 'DNSProxy 1.2.3\nSource commit: TESTHEAD\nArchitecture: %s\nCompilation profile: release\nSigning: ad-hoc\n' \
@@ -91,7 +159,7 @@ trial() {
         tamper) echo change >> "$stage/dnsp-modern" ;;
     esac
     if bash scripts/notarize-macos.sh "$stage" > output 2>&1; then
-        [[ $FAULT == ok ]] || { echo "unexpected success for $FAULT"; exit 1; }
+        [[ $FAULT == ok || $FAULT == image-busy ]] || { echo "unexpected success for $FAULT"; exit 1; }
         (cd signed && shasum -a 256 -c "$archive.sha256")
         [[ $(head -n3 "$LOG") == $'sign dnsp-modern\nsign dnsp-macos\nsign DNSProxy.app' ]]
         grep -q ad-hoc "$stage/BUILD-INFO.txt"
@@ -100,7 +168,19 @@ trial() {
             grep -q Accepted "signed/notarization-$ARCH.json"
             grep -q "\"arch\":\"$ARCH\"" "signed/notarization-$ARCH.json"
             grep -q "$(cut -d' ' -f1 "signed/$archive.sha256")" "signed/notarization-$ARCH.json"
-            [[ $(grep -c 'stapler validate' "$LOG") == 2 ]]
+            if [[ ${4:-} == release ]]; then
+                (cd signed && shasum -a 256 -c "$image.sha256")
+                grep -q ticket "signed/$image"
+                grep -q Accepted "signed/notarization-$ARCH-dmg.json"
+                grep -q "$(cut -d' ' -f1 "signed/$image.sha256")" "signed/notarization-$ARCH-dmg.json"
+                grep -q "$(cut -d' ' -f1 "signed/$archive.sha256")" "signed/notarization-$ARCH-dmg.json"
+                [[ $(grep -c 'notarytool submit' "$LOG") == 2 && $(grep -c 'stapler validate' "$LOG") == 4 ]]
+                [[ $(grep '^spctl' "$LOG") == $'spctl open\nspctl execute' ]]
+                [[ $(tail -1 "$LOG") == 'hdiutil detach' ]]
+                if [[ $FAULT == image-busy ]]; then [[ $(grep -c 'hdiutil detach' "$LOG") == 2 ]]; fi
+            else
+                [[ $(grep -c 'stapler validate' "$LOG") == 2 && ! -e signed/$image ]]
+            fi
         else
             [[ $(wc -l < "$LOG") -eq 3 ]]
         fi
@@ -110,9 +190,19 @@ trial() {
             rejection) grep -q 'status Invalid' output && ! grep -q stapler "$LOG" || exit 1 ;;
             timestamp) grep -q 'no secure timestamp' output ;;
             tamper) grep -q 'staged checksums' output ;;
+            image-id) grep -q 'reused app submission' output ;;
+            image-signature) grep -q bad-signature output ;;
+            image-ticket) grep -q invalid-ticket output ;;
+            image-rejected)
+                grep -q 'status Invalid' output
+                [[ $(grep -c 'stapler staple' "$LOG") == 1 ]] ;;
+            image-gate|app-gate) grep -q gate-failed output ;;
+            image-tamper) grep -q 'mounted app differs' output ;;
+            image-link) grep -q 'invalid Applications link' output ;;
             *) cat output; exit 1 ;;
         esac
-        [[ ! -e signed/$archive ]]
+        [[ ! -e signed/$archive && ! -e signed/$image ]]
+        if grep -q 'hdiutil attach' "$LOG"; then [[ $(tail -1 "$LOG") == 'hdiutil detach' ]]; fi
     fi
     echo "PASS $*"
 }
@@ -120,6 +210,10 @@ for test in team rejection timestamp tamper ok; do
     (trial arm64 notarize "$test")
 done
 (trial x86_64 sign ok)
+for test in image-signature image-rejected image-id image-ticket image-gate image-link image-tamper app-gate ok; do
+    (trial arm64 notarize "$test" release)
+done
+(trial x86_64 notarize image-busy release)
 
 # Stage the same two layouts as the native jobs without any real executables.
 mkdir native
@@ -150,6 +244,12 @@ case ${0##*/} in
     shasum) cat >/dev/null ;;
     security)
         case $1 in
+            set-keychain-settings)
+                if [[ -n ${DNSP_APPLE_RELEASE:-} ]]; then
+                    [[ $2 == -lut && $3 == 8100 ]]
+                else
+                    [[ $2 == -lut && $3 == 5400 ]]
+                fi ;;
             find-identity) echo "  1) $LISTED_ID \"$LISTED_KIND: Fixture\"" ;;
             delete-keychain) echo cleanup >> "$LOG" ;;
         esac ;;

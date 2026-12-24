@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check both macOS notarization receipts before replacing the CI archives."""
+"""Require Apple acceptance for both macOS archives and both disk images."""
 import argparse
 import hashlib
 import json
@@ -46,7 +46,9 @@ def unique_fields(pairs):
     return fields
 
 
-def check_receipt(receipt, archive, version, commit, arch):
+def check_receipt(receipt, archive, commit, arch, archive_digest=None):
+    if not archive.stat().st_size:
+        raise ValueError(f'Empty signed package: {archive.name}')
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     sidecar = archive.with_name(archive.name + '.sha256')
     if sidecar.read_bytes() != f'{digest}  {archive.name}\n'.encode('ascii'):
@@ -57,22 +59,28 @@ def check_receipt(receipt, archive, version, commit, arch):
     submission = UUID(data['id'])
     if not submission.int or str(submission) != data['id'].lower():
         raise ValueError(f'Invalid submission ID in {receipt.name}')
-    if data != {'id': data['id'], 'status': 'Accepted', 'commit': commit, 'arch': arch, 'sha256': digest}:
+    expected = {'id': data['id'], 'status': 'Accepted', 'commit': commit, 'arch': arch, 'sha256': digest}
+    if archive_digest is not None:
+        expected['archive_sha256'] = archive_digest
+    if data != expected:
         raise ValueError(f'Expected Apple acceptance for this exact build in {receipt.name}')
-    check_build(archive, version, commit, arch)
-    return submission
+    return submission, digest
 
 
 def promote(signed, assets, commit):
     version = (ROOT / 'VERSION').read_text(encoding='ascii').strip()
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version) or not re.fullmatch(r'[0-9a-f]{40}', commit):
         raise ValueError('Expected a release version and full commit SHA')
-    archives = {arch: f'dnsp-modern-{version}-macos-{arch}.tar.gz' for arch in ('x86_64', 'arm64')}
-    payload = {name + suffix for name in archives.values() for suffix in ('', '.sha256')}
-    expected = payload | {f'notarization-{arch}.json' for arch in archives}
+    packages = {arch: f'dnsp-modern-{version}-macos-{arch}' for arch in ('x86_64', 'arm64')}
+    originals = {name + ext for name in packages.values() for ext in ('.tar.gz', '.tar.gz.sha256')}
+    images = {name + ext for name in packages.values() for ext in ('.dmg', '.dmg.sha256')}
+    payload = originals | images
+    expected = payload | {f'notarization-{arch}{kind}.json' for arch in packages for kind in ('', '-dmg')}
     if {p.name for p in signed.iterdir()} != expected:
-        raise ValueError('Expected exactly two signed Mac archives, their checksums and both receipts')
-    for folder, names in ((signed, expected), (assets, payload)):
+        raise ValueError('Expected two signed Mac archives, two images, four checksums and four receipts')
+    if any(p.name.endswith(('.dmg', '.dmg.sha256')) for p in assets.iterdir()):
+        raise ValueError('Only the protected signing job may supply disk images')
+    for folder, names in ((signed, expected), (assets, originals)):
         for name in names:
             path = folder / name
             if path.is_symlink() or not path.is_file():
@@ -85,12 +93,16 @@ def promote(signed, assets, commit):
         for name in payload:
             shutil.copyfile(signed / name, stage / name)
         ids = set()
-        for arch, name in archives.items():
-            receipt = signed / f'notarization-{arch}.json'
-            submission = check_receipt(receipt, stage / name, version, commit, arch)
-            if submission in ids:
-                raise ValueError('Duplicate Apple submission ID across architectures')
-            ids.add(submission)
+        for arch, name in packages.items():
+            archive = stage / (name + '.tar.gz')
+            app_id, digest = check_receipt(signed / f'notarization-{arch}.json', archive, commit, arch)
+            check_build(archive, version, commit, arch)
+            image_id, _ = check_receipt(signed / f'notarization-{arch}-dmg.json',
+                                        stage / (name + '.dmg'), commit, arch, digest)
+            for submission in (app_id, image_id):
+                if submission in ids:
+                    raise ValueError('Duplicate Apple submission ID')
+                ids.add(submission)
         for name in payload:
             (stage / name).replace(assets / name)
 
@@ -105,7 +117,7 @@ def main():
         promote(args.signed, args.assets, args.commit)
     except (ValueError, OSError, EOFError, tarfile.TarError) as error:
         sys.exit(str(error))
-    print(f'Verified and promoted notarized Intel and Apple Silicon archives for {args.commit}.')
+    print(f'Verified and promoted notarized Intel and Apple Silicon archives and images for {args.commit}.')
 
 
 if __name__ == '__main__':

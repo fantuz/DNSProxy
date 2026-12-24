@@ -91,10 +91,12 @@ do not replace its stub listener or symlink as part of service setup.
 
 ## Packages and architectures
 
-The [latest release](https://github.com/fantuz/DNSProxy/releases/latest#downloads) lists 22 deliverables plus `SHA256SUMS`. These include
+The release workflow prepares 24 deliverables plus `SHA256SUMS`.
+Check the [download table](https://github.com/fantuz/DNSProxy/releases/latest#downloads)
+for the packages available in a given release. The full set includes
 eight Linux daemon packages, four Linux GUI packages, two Windows portable ZIPs, two
 resolver/service setup EXEs, two desktop setup EXEs, two matching desktop-runtime
-source ZIPs and two macOS archives. Package metadata records the source commit as well as the version.
+source ZIPs, two macOS archives and two macOS disk images. Package metadata records the source commit as well as the version.
 
 | Distribution | Format | x86-64 | ARM64 |
 | --- | --- | --- | --- |
@@ -208,9 +210,9 @@ existing service command. See the [shared desktop guide](../docs/DESKTOP-GUI.md)
    the protected `apple-signing` deployment.
 3. The [signing job](../docs/APPLE-SIGNING.md#release-builds) processes the
    tested Intel archive first, then Apple Silicon. It signs and submits each
-   package's native code to Apple. Both submissions must be accepted and
-   both apps must pass ticket validation after extraction. The publisher
-   verifies the signed archives against the recorded commit, architecture
+   package's native code to Apple. It then packages the verified app from
+   each archive in a separate signed and notarized DMG. All four submissions
+   must be accepted. The publisher verifies the final packages against the recorded commit, architecture
    and hashes before computing `SHA256SUMS`. Missing approval or a failed
    check blocks the whole release.
 4. The first successful build for the new version creates the matching
@@ -218,7 +220,7 @@ existing service command. See the [shared desktop guide](../docs/DESKTOP-GUI.md)
    with eight Linux daemon packages, four optional Linux GUI packages, two
    Windows portable ZIPs, two resolver/service setup EXEs, two bundled desktop
    setup EXEs, two matching GUI-runtime source ZIPs and two native macOS
-   archives. This gives **22 assets plus `SHA256SUMS`**.
+   archives plus the two signed DMGs. This gives **24 assets plus `SHA256SUMS`**.
 
 For a manual release, open **DNSProxy modern - test and package → Run workflow**,
 choose protected `master` and enable **publish**. A blank `release_version`
@@ -295,8 +297,10 @@ include the private GUI runtime.
 macOS downloads are available from v4.2.0 onward as
 `dnsp-modern-VERSION-macos-x86_64.tar.gz` and
 `dnsp-modern-VERSION-macos-arm64.tar.gz`, also covered by `SHA256SUMS`.
+New releases add `dnsp-modern-VERSION-macos-x86_64.dmg` and
+`dnsp-modern-VERSION-macos-arm64.dmg` to the same manifest.
 The publisher rejects missing, empty, extra, or wrong-version assets, including
-either Windows desktop setup/source pair or Mac archive, before creating a release tag.
+either Windows desktop setup/source pair, Mac archive or DMG, before creating a release tag.
 The publisher does not replace assets of an already-published version.
 
 ## Protocol and performance limitations

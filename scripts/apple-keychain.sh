@@ -51,7 +51,12 @@ curl --fail --silent --show-error --max-time 45 --retry 2 \
 (cd "$private" && echo 'f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a  issuer.cer' | shasum -a 256 -c -)
 password=$(openssl rand -hex 32)
 security create-keychain -p "$password" "$APPLE_KEYCHAIN"
-security set-keychain-settings -lut 5400 "$APPLE_KEYCHAIN"
+# One temporary keychain serves both architectures. Allow the protected
+# release job's 135-minute budget for all four submissions. Keep the pilot
+# timeout unchanged and delete the keychain as soon as the step exits.
+keychain_timeout=5400
+if [[ -n ${DNSP_APPLE_RELEASE:-} ]]; then keychain_timeout=8100; fi
+security set-keychain-settings -lut "$keychain_timeout" "$APPLE_KEYCHAIN"
 security unlock-keychain -p "$password" "$APPLE_KEYCHAIN"
 security import "$private/issuer.cer" -k "$APPLE_KEYCHAIN"
 security import "$private/identity.p12" -P "$p12_password" -k "$APPLE_KEYCHAIN" -T /usr/bin/codesign

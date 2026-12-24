@@ -18,11 +18,21 @@ cannot start signing or publish a release. The Mac app still needs the
    The job requires an `Accepted` response, staples the ticket to the app
    and verifies the signatures, ticket and checksums after repackaging.
    The standalone tools cannot carry a stapled ticket.
-4. Publication requires both verified archives and all other
+4. The protected release job builds a compressed, read-only DMG from the
+   verified app extracted from each final TAR.GZ. The image also contains
+   the license and an Applications shortcut. It receives its own timestamped
+   Developer ID signature and a separate submission to Apple. Only after
+   `Accepted` does the job staple and validate the image ticket. It checks
+   the image signature, integrity and Gatekeeper assessment, mounts the image
+   read-only, compares the app with the archive, checks the app signature,
+   embedded resolver, ticket and Gatekeeper assessment, then detaches it.
+5. Publication requires both archives, both disk images and all other
    [release checks](../packaging/README-packaging.md#automatic-and-manual-releases).
-   If either submission fails, the workflow cannot substitute a CI archive
-   or publish only one architecture. Public downloads use the release's
-   `SHA256SUMS`. See [Mac verification](MACOS.md#download-approval-and-signing).
+   The publisher checks four distinct Apple submission IDs against the
+   exact commit, architecture and final file hashes. Each image receipt also
+   records its source archive's hash. A missing or failed check blocks the
+   whole release. Public downloads use the release's `SHA256SUMS`.
+   See [Mac verification](MACOS.md#download-approval-and-signing).
 
 Earlier downloads keep their original signatures. PRs, ordinary CI builds
 and Homebrew source builds do not use the Developer ID credentials.
@@ -101,7 +111,8 @@ downloaded as a backup.
 
 ## Offline checks
 
-Run `bash tests/test_notarize_macos.sh` without credentials. The fixtures
-simulate Apple tools, check rejection and tampering, verify the signing
-order and exercise both modes. Real signing, timestamping, notarization and
+Run `bash tests/test_notarize_macos.sh` and `python3 tests/test_promote_notarized.py`
+without credentials. The fixtures simulate Apple tools, rejection, image
+tampering, Gatekeeper failures and unmount retries. They check signing
+order, acceptance receipts and hashes. Real signing, timestamping, notarization and
 Gatekeeper checks need a Mac. See [Apple's notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow).
