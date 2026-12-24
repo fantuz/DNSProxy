@@ -67,10 +67,11 @@ along with CodeQL, parser fuzzing, and HTTP/2 and HTTP/3 checks selected for the
 files that changed. Require PR branches to be up to date before merging so the
 check covers the current base.
 
-When GitHub runs CodeQL default setup for a revision, CI verifies that its
-C/C++ scan succeeds and saves the compiled resolver analysis as the
-`dnsp-codeql-cpp` SARIF artifact. On revisions without a managed CodeQL run,
-the compiled analysis publishes to code scanning directly.
+GitHub's CodeQL default setup publishes code scanning alerts. The separate
+compiled resolver scan always saves its SARIF report as the `dnsp-codeql-cpp`
+artifact. CI also checks the managed C/C++ scan when GitHub schedules one for
+the revision. A missing managed run does not turn off default setup, so the
+compiled scan never attempts a second upload to code scanning.
 
 Review CI for the target architectures. Package changes should pass the DEB and
 RPM jobs, including the install and removal checks. Keep source removals,
