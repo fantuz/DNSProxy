@@ -90,6 +90,7 @@ jobs:
       - name: Test portable desktop models and packaging rules
         if: github.event_name == 'pull_request'
         run: |
+          python3 tests/test_promote_notarized.py -v
           python3 tests/test_gui_platforms.py -v
           python3 tests/test_gui_process.py -v
           python3 tests/test_gui_settings.py -v
@@ -476,19 +477,74 @@ jobs:
               sys.exit("PR checks failed: " + ", ".join(failed))
           PY
 
-  publish:
-    name: Publish the tested package set
+  notarize:
+    name: Sign and notarize both tested macOS archives
     outputs:
-      verified: ${{ steps.verify.outcome }}
+      artifact: ${{ steps.apple.outputs.artifact-id }}
     if: >-
-      !cancelled() && github.event_name != 'pull_request' &&
+      !cancelled() && github.repository == 'fantuz/DNSProxy' &&
+      github.ref == 'refs/heads/master' && github.ref_protected &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish)) &&
       needs.plan.result == 'success' && needs.deb.result == 'success' &&
       needs.debian.result == 'success' && needs.rpm.result == 'success' &&
       needs.sanitizers.result == 'success' && needs.ipv4-only.result == 'success' &&
       needs.windows.result == 'success' && needs.windows-gui.result == 'success' && needs.macos.result == 'success' &&
       needs.containers.result == 'success' &&
-      (needs.plan.outputs.mode == 'master' || needs.plan.outputs.mode == 'tag' || needs.plan.outputs.mode == 'manual')
+      (needs.plan.outputs.mode == 'master' || needs.plan.outputs.mode == 'manual')
     needs: [plan, deb, debian, rpm, sanitizers, ipv4-only, windows, windows-gui, macos, containers]
+    environment: apple-signing
+    permissions:
+      contents: read
+    runs-on: macos-15-intel
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dnsp-modern-macos-*
+          path: native
+          merge-multiple: true
+      - name: Verify the release source and both native packages before loading credentials
+        env:
+          RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
+          STAGED_COMMIT: ${{ needs.plan.outputs.staged_release_commit }}
+          REQUESTED_VERSION: ${{ inputs.release_version }}
+        run: bash scripts/stage-apple-release.sh
+      - name: Sign, submit to Apple and verify each extracted archive
+        env:
+          DNSP_APPLE_MODE: notarize
+          DNSP_APPLE_RELEASE: ${{ needs.plan.outputs.commit }}
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_SIGN_ID: ${{ secrets.APPLE_SIGN_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: bash scripts/apple-keychain.sh
+      - id: apple
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apple-notarized-macos-${{ github.run_attempt }}
+          path: |
+            signed/*.tar.gz
+            signed/*.tar.gz.sha256
+            signed/notarization-*.json
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish the tested package set
+    outputs:
+      verified: ${{ steps.verify.outcome }}
+    needs: [plan, notarize]
+    if: >-
+      !cancelled() && needs.notarize.result == 'success' && needs.notarize.outputs.artifact != '' &&
+      needs.plan.result == 'success' && github.ref == 'refs/heads/master' && github.ref_protected
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -504,6 +560,15 @@ jobs:
           pattern: dnsp-modern-*
           merge-multiple: true
           path: release-assets
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.notarize.outputs.artifact }}
+          merge-multiple: true
+          path: signed
+      - name: Require both Apple acceptances before generating release checksums
+        env:
+          RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
+        run: python3 scripts/promote-notarized.py signed release-assets "$RELEASE_COMMIT"
       - name: Publish Linux packages, Windows installers and ZIPs, macOS archives, and checksums
         id: release
         shell: bash

@@ -1,17 +1,45 @@
-# Developer ID signing pilot
+# Developer ID signing and notarization
 
-The [manual workflow](../.github/workflows/dnsp-apple.yml) produces one
-macOS test archive per run. It does not publish a release or change existing
-downloads, PR builds or Homebrew. The app still uses the [external GTK
-runtime](MACOS-GUI.md). Apple signing does not install that runtime.
+## Release builds
+
+Starting with 4.15.1, merging a new `VERSION` into protected `master` starts
+the [release workflow](../.github/workflows/dnsp-modern.yml). A tag push
+cannot start signing or publish a release. The Mac app still needs the
+[Homebrew GTK runtime](MACOS-GUI.md).
+
+1. Review the release commit, workflow changes and native macOS test results
+   before approving the `apple-signing` deployment. Reject unexpected runs.
+   Approval gives the job access to the signing identity and Apple API key.
+2. The job uses the tested archives from this run, Intel first and then
+   Apple Silicon. It checks the input, signs the resolver and service helper,
+   embeds the signed resolver in `DNSProxy.app` and signs the app. Each
+   signature uses the hardened runtime and a secure timestamp.
+3. For each architecture, Apple receives the app and both standalone tools.
+   The job requires an `Accepted` response, staples the ticket to the app
+   and verifies the signatures, ticket and checksums after repackaging.
+   The standalone tools cannot carry a stapled ticket.
+4. Publication requires both verified archives and all other
+   [release checks](../packaging/README-packaging.md#automatic-and-manual-releases).
+   If either submission fails, the workflow cannot substitute a CI archive
+   or publish only one architecture. Public downloads use the release's
+   `SHA256SUMS`. See [Mac verification](MACOS.md#download-approval-and-signing).
+
+Earlier downloads keep their original signatures. PRs, ordinary CI builds
+and Homebrew source builds do not use the Developer ID credentials.
+
+<a id="developer-id-signing-pilot"></a>
 
 ## Run a pilot
+
+The separate [manual workflow](../.github/workflows/dnsp-apple.yml) produces
+one test archive per run. A pilot never publishes a release. Its artifacts
+cannot replace either of the tested release archives.
 
 1. In **Actions → DNSProxy macOS signing pilot**, select **Run workflow** on
    the protected `master` branch. Select `x86_64` for Intel or `arm64` for
    Apple Silicon. Start with `sign` to check the identity and timestamp.
 2. Review the exact commit and workflow before approving the `apple-signing`
-   deployment. Only approve a manual run for a trusted commit. Anyone who can
+   deployment. Only approve a pilot for a trusted commit. Anyone who can
    change the workflow on an allowed ref could ask it to use the identity.
 3. Select `notarize` for a fresh signed build submitted to Apple. Each run
    requires approval. Apple must return `Accepted` before the job staples the

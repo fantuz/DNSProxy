@@ -6,7 +6,7 @@ independent of Python/GTK. The desktop runs as an ordinary user and does not
 install services or change adapter DNS settings.
 
 The shared interface ships in Linux GUI packages, Windows desktop installers
-and native Mac archives with the Homebrew launcher. Release 4.11.0 adds client
+and native Mac archives with a Finder app. Release 4.11.0 adds client
 DNS response codes, interval monitoring and validation of filtering files.
 See the [4.11.0 release notes](releases/4.11.0.md).
 
@@ -18,7 +18,7 @@ See the [4.11.0 release notes](releases/4.11.0.md).
 | Rocky Linux 9 | Optional architecture-independent GUI RPM |
 | Windows x64 | `dnsp-modern-VERSION-windows-amd64-gui-setup.exe` |
 | Windows 11 ARM64 | `dnsp-modern-VERSION-windows-arm64-gui-setup.exe` with native ARM64 runtime |
-| macOS 15+, Intel and Apple Silicon | `Start-DNSProxy-GUI.command` in the matching CLI archive; Homebrew GTK/PyGObject |
+| macOS 15+, Intel and Apple Silicon | [DNSProxy.app](MACOS-GUI.md) in the matching native archive, with GTK and PyGObject supplied by Homebrew |
 
 The Windows desktop setup includes private Python/GTK libraries and adds a
 **DNSProxy desktop** Start Menu shortcut. No separate Python or MSYS2
@@ -34,13 +34,14 @@ Windows runtime licenses, package/version records, hashes and exact correspondin
 source archives accompany the installer. The matching
 `dnsp-modern-VERSION-windows-ARCH-gui-sources.zip` is provided for redistribution
 and is not required to run the application. Verify downloads with the release's
-`SHA256SUMS`. Setup EXEs and native binaries are currently unsigned.
+`SHA256SUMS`. Windows setup EXEs and Windows binaries are currently unsigned.
 
-On macOS, install `gtk4 pygobject3` with Homebrew before opening the launcher.
-The launcher chooses a compatible Homebrew Python without replacing system
-Python or changing the user's global environment. New archives include a Finder app with its own resolver and GUI source.
-GTK and PyGObject come from Homebrew. The native CLI requires no
-Homebrew packages. See the [Mac desktop guide](MACOS-GUI.md).
+On macOS, run `brew install gtk4 pygobject3` before opening **DNSProxy.app**.
+The Finder app includes its own resolver and GUI source. Starting with 4.15.1,
+both Mac release archives include a [signed, notarized app](MACOS.md#download-approval-and-signing).
+The launcher chooses a compatible Homebrew Python without changing the system
+Python or your global environment. The native CLI runs independently of
+Homebrew. See the [Mac desktop guide](MACOS-GUI.md).
 
 ## Monitor an existing resolver
 

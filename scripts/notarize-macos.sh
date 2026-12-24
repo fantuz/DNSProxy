@@ -5,14 +5,14 @@ set -euo pipefail
 export LC_ALL=C
 fail() { echo "DNSProxy signing: $*" >&2; exit 1; }
 
-[[ $# == 1 && -d $1 ]] || fail 'expected one staged macOS directory'
+[[ ( $# == 1 || $# == 2 ) && -d $1 ]] || fail 'expected a staged macOS directory and optional target architecture'
 [[ $(uname -s) == Darwin ]] || fail 'requires a native Mac'
 [[ $DNSP_APPLE_MODE == sign || $DNSP_APPLE_MODE == notarize ]] || fail 'expected sign or notarize'
 [[ $APPLE_SIGN_ID =~ ^[0-9a-fA-F]{40}$ && $APPLE_TEAM_ID =~ ^[A-Z0-9]{10}$ ]] || fail 'invalid identity or team'
 [[ $APPLE_KEYCHAIN == /* && -f $APPLE_KEYCHAIN ]] || fail 'expected an absolute temporary keychain path'
 stage=$(cd "$1" && pwd -P)
 cd "$(dirname "$0")/.."
-arch=$(uname -m)
+arch=${2:-$(uname -m)}
 version=$(cat VERSION)
 [[ $arch == arm64 || $arch == x86_64 ]] || fail 'unsupported architecture'
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'invalid version'
@@ -86,8 +86,12 @@ grep -Fxq "Signing: $status" "$work/info" || fail 'missing build signing record'
 mv "$work/info" "$info"
 for doc in START-HERE.txt MACOS.md MACOS-GUI.md; do
     {
-        printf 'Signing pilot · %s\n' "$status"
-        printf 'The ad-hoc signing notes below describe the standard builds. Verify this copy against the accompanying .sha256 file.\n\n'
+        printf '%s\n' "$status"
+        if [[ -n ${DNSP_APPLE_RELEASE:-} ]]; then
+            printf 'Verify this archive against the SHA256SUMS file on the release page.\n\n'
+        else
+            printf 'Signing pilot. Verify this copy against the accompanying .sha256 file.\n\n'
+        fi
         cat "$bundle/$doc"
     } > "$work/doc"
     mv "$work/doc" "$bundle/$doc"
@@ -101,6 +105,8 @@ tar -xzf "$work/$archive" -C "$work/check"
 verify "$work/check"
 if [[ $DNSP_APPLE_MODE == notarize ]]; then
     xcrun stapler validate "$work/check/DNSProxy.app"
-    printf '{"id":"%s","status":"Accepted"}\n' "$id" > "signed/notarization-$arch.json"
+    read -r digest _ < "$work/$archive.sha256"
+    printf '{"id":"%s","status":"Accepted","commit":"%s","arch":"%s","sha256":"%s"}\n' \
+        "$id" "$commit" "$arch" "$digest" > "signed/notarization-$arch.json"
 fi
 mv "$work/$archive" "$work/$archive.sha256" signed/

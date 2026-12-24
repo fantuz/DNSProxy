@@ -33,13 +33,19 @@ actual=$(shasum -a 256 "$archive") && [ "${actual%% *}" = "$expected" ] && echo 
 Proceed when you see **Archive verified**. In the extracted folder, run
 `shasum -a 256 -c SHA256SUMS` to check the individual files.
 
-**First launch on a personal Mac.** Open the verified app, command or binary
-once. If macOS says the developer cannot be verified or Apple cannot check the
-item, dismiss the alert. Open **System Settings → Privacy & Security**, scroll
-to **Security**, click **Open Anyway** for the named item and confirm **Open**.
-macOS can request authentication. A helper named in a separate alert has its own
-approval. A managed Mac may reserve this decision for its administrator.
-[Apple’s Open Anyway steps](https://support.apple.com/en-us/102445#openanyway) · [Full Apple guide to download alerts](https://support.apple.com/en-us/102445)
+**First launch.** Starting with 4.15.1, official Intel and Apple Silicon
+release downloads include a Developer ID signed and notarized **DNSProxy.app**.
+For the desktop monitor, install the [GTK runtime](MACOS-GUI.md), move
+the app to Applications and double-click it. If macOS cannot verify the
+app, resolver or service helper, stop and [check the signatures and app
+ticket](#download-approval-and-signing).
+
+**Earlier releases and command scripts.** The separate `.command` launchers
+are shell scripts. macOS can prompt for them individually, even on a
+notarized release. For a verified script or older ad-hoc build you trust,
+try opening it once, then follow [Apple’s per-item approval instructions](https://support.apple.com/en-us/102445#openanyway)
+in **System Settings → Privacy & Security → Open Anyway**. A managed Mac
+may require administrator approval.
 
 For a damaged-file or malware alert, stop and verify a fresh official download.
 If an app or launcher still will not open, see
@@ -69,9 +75,9 @@ its advertised native architecture; the build rejects Rosetta-translated shells.
 
 ## Install with Homebrew
 
-Homebrew builds DNSProxy on your Mac from a published release. Nothing is
-downloaded as a prebuilt app, so no quarantine mark is set and the first-launch
-approval described above does not apply. It needs Apple's Command Line Tools
+Homebrew builds DNSProxy on your Mac from a published source revision.
+The local build uses ad-hoc signatures and has no Apple ticket. The formula
+needs Apple's Command Line Tools
 (`xcode-select --install`) and macOS 15 or newer.
 
 ```sh
@@ -122,26 +128,19 @@ Match what you see. Each row assumes you verified the archive as described above
 
 | What you see | Why | What to do |
 | --- | --- | --- |
-| An alert that Apple cannot verify or check **DNSProxy**, **dnsp-modern**, **dnsp-macos** or a `.command` file | The download is ad-hoc signed and not notarized, so Gatekeeper asks you to decide. On macOS 15 and later, Control-click → Open no longer overrides this | Dismiss the alert. Open **System Settings → Privacy & Security**, scroll to **Security**, click **Open Anyway** for the named item and confirm. macOS offers this for about an hour after the blocked attempt |
-| The same alert again for another file in the folder | macOS checks each quarantined file separately, and the app, the resolver and each `.command` file are separate items | Approve each in turn, or follow [Approving a verified folder at once](#approving-a-verified-folder-at-once) |
+| Apple cannot verify **DNSProxy**, **dnsp-modern** or **dnsp-macos** in a 4.15.1 or later release | macOS could not establish trust in the signed item | Check the [signatures and ticket](#download-approval-and-signing) and try a fresh official download. Stop if verification fails. If it succeeds but the alert persists, report the exact message |
+| A warning about an older ad-hoc build or a separate `.command` launcher | macOS checks each downloaded item individually | For a verified item you trust, follow the [per-item approval steps](#download-and-start) |
 | **DNSProxy is damaged and can't be opened** | An incomplete or altered download, or a copy macOS refuses to run | Download again, verify the checksum, then run `codesign --verify --deep --strict --verbose=2 /Applications/DNSProxy.app`. If the check fails, discard the copy. If it passes, the files match their signature and the refusal comes from Gatekeeper policy: report it with the details below |
 | **You can't use this version of the application with this version of macOS**, or the Mac is not supported | macOS older than 15, or the archive for the other processor | Check **About This Mac** and use the matching archive. The packages require macOS 15 or newer |
 | **DNSProxy could not open the desktop monitor** | The desktop screen needs Homebrew's GTK runtime. The alert says whether Homebrew is missing or none of its Pythons can load GTK 4, and **Copy Command** copies `brew install gtk4 pygobject3` | Run the command in Terminal, then open the app again. **Start-DNSProxy.command** runs the resolver without Homebrew |
 | You installed with Homebrew and the app does not open | A Homebrew build is not quarantined, so Gatekeeper's first-launch alerts do not apply. The usual cause is the missing GTK runtime | Run `brew install gtk4 pygobject3`, then `dnsp-gui` in Terminal to see its output. From release 4.13.1, `dnsp-gui --diagnose` prints the report described below |
 | The app bounces in the Dock and quits without a message | Something failed after the launcher chose a Python | Run the launcher in Terminal to see its output, as shown below |
 
-**Approving a verified folder at once.** After you have checked the archive and
-`SHA256SUMS`, you can remove the download quarantine from the extracted folder in
-one step instead of approving each file:
+<a id="approving-a-verified-folder-at-once"></a>
 
-```sh
-xattr -dr com.apple.quarantine /path/to/the/extracted/folder
-```
-
-This switches off macOS's check for every file in that folder, so use it only for
-an archive whose checksum matched the official release. `xattr -l DNSProxy.app`
-lists what macOS recorded for a copy. Copies built on your own Mac are not
-quarantined.
+**Repeated alerts.** Keep the folder's quarantine information intact.
+Removing it for the entire folder disables checks for every item. To inspect
+the attributes macOS recorded for a particular app, run `xattr -l DNSProxy.app`.
 
 **Collecting details for a report.** Run the launcher from Terminal. Inside the
 app it is `DNSProxy.app/Contents/Resources/gui/dnsp-gui-macos`. In the extracted
@@ -265,21 +264,39 @@ resolver, so it can be moved to `~/Applications` on its own. The desktop screen
 uses the Homebrew GTK runtime. The console launcher works with the system
 libraries already on the Mac. [Desktop setup](MACOS-GUI.md)
 
-Standard downloads and local builds use ad-hoc signatures on the app, resolver
-and service helper. They provide integrity checks without an Apple notarization
-ticket. Use the first-launch steps under [Download and start](#download-and-start)
-for those builds. The separate [Developer ID pilot](APPLE-SIGNING.md) produces
-test packages for maintainers. Check the signing line in `BUILD-INFO.txt` to
-identify the package you have.
+From release 4.15.1, the Intel and Apple Silicon downloads each include
+three Developer ID signed components. Apple checks **DNSProxy.app**, the
+standalone **dnsp-modern** resolver and the **dnsp-macos** service helper
+together. Only the app has a stapled ticket for offline verification.
+The standalone executables may need network access for macOS to check
+their notarization status.
 
-Maintainers can verify the extracted app with
-`codesign --verify --deep --strict --verbose=2 DNSProxy.app`. For a release
-acceptance test, download the candidate archive in Safari on a clean personal
-Mac, verify the checksum, extract it in Finder and follow the approval steps.
-With the desktop dependencies installed, open the app, start and stop its bundled
-resolver, then reopen the app. Record the macOS version, architecture and alert
-wording. CI separately verifies LaunchServices startup and the app signature on
-Intel and Apple Silicon. The interactive approval requires a human using the Mac.
+After [verifying the archive](#download-and-start), check the extracted
+files before moving the app. The `stapler` command requires Xcode.
+
+```sh
+grep '^Signing:' BUILD-INFO.txt
+codesign --verify --deep --strict --verbose=2 DNSProxy.app
+codesign --verify --strict dnsp-modern
+codesign --verify --strict dnsp-macos
+xcrun stapler validate DNSProxy.app
+spctl --assess --type execute --verbose=2 DNSProxy.app
+```
+
+For an official 4.15.1 or later download, expect successful signature
+checks, a valid ticket and an accepted app assessment. If a check fails,
+stop and verify a fresh official download. Older releases lack Apple
+notarization. Ordinary CI, Homebrew and local builds use ad-hoc signatures
+for integrity. The [signing pilot](APPLE-SIGNING.md#run-a-pilot) can produce
+signed test packages with or without notarization. Check `BUILD-INFO.txt`
+for the signing status when available.
+
+**Interactive acceptance test.** On a clean Mac of each architecture,
+download the candidate in Safari, verify the checksum and extract it in
+Finder. With the desktop dependencies installed, open the app, start and
+stop its bundled resolver, then reopen the app. Record the version, CPU
+architecture and any alert wording. CI checks LaunchServices startup and
+app signatures separately. This test exercises a real downloaded copy.
 
 ## Build and validation
 

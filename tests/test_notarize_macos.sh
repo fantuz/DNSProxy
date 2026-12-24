@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 mkdir "$root/bin" "$root/scripts"
-cp scripts/notarize-macos.sh scripts/apple-keychain.sh "$root/scripts/"
+cp scripts/notarize-macos.sh scripts/apple-keychain.sh scripts/stage-apple-release.sh "$root/scripts/"
 cd "$root"
 export APPLE_KEYCHAIN="$PWD/mock keychain" APPLE_TEAM_ID=FAKETEAM01
 export APPLE_SIGN_ID=AAAA0000BBBB1111CCCC2222DDDD3333EEEE4444
@@ -56,6 +56,7 @@ case $name in
             "notarytool submit")
                 [[ -f $3 && $* == *"--keychain-profile dnsproxy-notary --keychain $APPLE_KEYCHAIN --wait"* ]]
                 echo 'mock response' ;;
+            "notarytool store-credentials") [[ -s ${7} ]] ;;
             "stapler staple") touch "$3/Contents/CodeResources" ;;
             "stapler validate") [[ -f $3/Contents/CodeResources ]] ;;
             *) exit 2 ;;
@@ -97,6 +98,8 @@ trial() {
         tar -xOzf "signed/$archive" ./BUILD-INFO.txt | grep -q 'Developer ID Application'
         if [[ $2 == notarize ]]; then
             grep -q Accepted "signed/notarization-$ARCH.json"
+            grep -q "\"arch\":\"$ARCH\"" "signed/notarization-$ARCH.json"
+            grep -q "$(cut -d' ' -f1 "signed/$archive.sha256")" "signed/notarization-$ARCH.json"
             [[ $(grep -c 'stapler validate' "$LOG") == 2 ]]
         else
             [[ $(wc -l < "$LOG") -eq 3 ]]
@@ -117,6 +120,24 @@ for test in team rejection timestamp tamper ok; do
     (trial arm64 notarize "$test")
 done
 (trial x86_64 sign ok)
+
+# Stage the same two layouts as the native jobs without any real executables.
+mkdir native
+for arch in x86_64 arm64; do
+    archive="dnsp-modern-1.2.3-macos-$arch.tar.gz"
+    sed -e "s/^Architecture: .*/Architecture: $arch/" 'Mac payload/BUILD-INFO.txt' > info
+    mv info 'Mac payload/BUILD-INFO.txt'
+    (cd 'Mac payload' && find . -type f ! -name SHA256SUMS -exec shasum -a 256 {} + | LC_ALL=C sort -k2 > SHA256SUMS)
+    tar -czf "native/$archive" -C 'Mac payload' .
+    (cd native && shasum -a 256 "$archive" > "$archive.sha256")
+done
+export GITHUB_SHA=TESTHEAD RELEASE_COMMIT=TESTHEAD ARCH=x86_64
+if GITHUB_SHA=other bash scripts/stage-apple-release.sh; then exit 1; fi
+bash scripts/stage-apple-release.sh > output
+for arch in x86_64 arm64; do
+    grep -Fxq "Architecture: $arch" "dist/macos-$arch/BUILD-INFO.txt"
+done
+echo 'PASS both tested archives staged for signing'
 
 # Exercise the keychain wrapper without a real keychain, keys or network.
 cat > mock-keychain <<'SH'
@@ -141,7 +162,7 @@ cat > scripts/notarize-macos.sh <<'SH'
 set -eu
 [[ -z ${APPLE_CERTIFICATE_PASSWORD+x} && -z ${APPLE_CERTIFICATE_P12+x} && -z ${APPLE_API_KEY_P8+x} ]]
 [[ ! -f ${APPLE_KEYCHAIN%/*}/identity.p12 ]]
-echo passed >> "$LOG"
+echo "passed $1" >> "$LOG"
 SH
 export ARCH=x86_64 RUNNER_TEMP=$root DNSP_APPLE_MODE=sign
 export GITHUB_ACTIONS=true GITHUB_SHA=TESTHEAD GITHUB_REF_PROTECTED=true
@@ -151,7 +172,7 @@ export LISTED_ID=$APPLE_SIGN_ID LISTED_KIND='Developer ID Application'
 export APPLE_SIGN_ID=$(echo "$LISTED_ID" | tr 'A-F' 'a-f')
 : > "$LOG"
 bash scripts/apple-keychain.sh
-[[ $(cat "$LOG") == $'passed\ncleanup' ]]
+[[ $(cat "$LOG") == $'passed dist/macos-x86_64\ncleanup' ]]
 for fault in fingerprint kind; do
     : > "$LOG"
     if (if [[ $fault == kind ]]; then export LISTED_KIND='Apple Development'; else export LISTED_ID=FFFF; fi
@@ -160,3 +181,18 @@ for fault in fingerprint kind; do
     [[ $(cat "$LOG") == cleanup ]]
 done
 echo 'PASS temporary keychain, mixed-case fingerprint, wrong ID and wrong identity type'
+
+export GITHUB_EVENT_NAME=push DNSP_APPLE_MODE=notarize
+export APPLE_API_ISSUER=dummy APPLE_API_KEY_ID=dummy APPLE_API_KEY_P8=dummy
+: > "$LOG"
+if bash scripts/apple-keychain.sh; then exit 1; fi
+export DNSP_APPLE_RELEASE=wrong
+if bash scripts/apple-keychain.sh 2>output; then exit 1; fi
+export DNSP_APPLE_RELEASE=TESTHEAD
+if GITHUB_REF_PROTECTED=false bash scripts/apple-keychain.sh 2>output; then exit 1; fi
+if GITHUB_EVENT_NAME=pull_request bash scripts/apple-keychain.sh 2>output; then exit 1; fi
+if DNSP_APPLE_MODE=sign bash scripts/apple-keychain.sh; then exit 1; fi
+[[ ! -s $LOG ]]
+bash scripts/apple-keychain.sh
+[[ $(cat "$LOG") == $'notarytool store-credentials\npassed dist/macos-x86_64\npassed dist/macos-arm64\ncleanup' ]]
+echo 'PASS protected release requires notarization, Intel first, then Apple Silicon'

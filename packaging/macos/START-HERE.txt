@@ -1,8 +1,9 @@
 DNSProxy on macOS 15 or newer
 
-1. Choose the Intel or Apple Silicon archive for your Mac and verify its SHA-256
-   against SHA256SUMS from the same official GitHub release. See MACOS.md for
-   the exact command. In the extracted folder, verify the contents with
+1. Choose the Intel or Apple Silicon archive for your Mac. For a GitHub release,
+   verify it against SHA256SUMS from that release. For a CI or signing pilot
+   archive, use its .sha256 file. See MACOS.md for release verification.
+   In the extracted folder, verify the contents with
    shasum -a 256 -c SHA256SUMS
 
 2. To run the resolver without installing anything, open Start-DNSProxy.command.
@@ -11,12 +12,16 @@ DNSProxy on macOS 15 or newer
    DNSProxy.app to Applications (or ~/Applications) and open it. The app
    includes its own resolver. System DNS configuration is a separate choice.
 
-3. These builds use ad-hoc integrity signatures. Apple has not identified the
-   publisher or notarized the download. If macOS reports an unidentified
-   developer or cannot check the item, first try opening it. If you trust
-   this verified copy, open System Settings > Privacy & Security > Open Anyway
-   for the named item, then confirm Open. macOS may name a command or helper
-   separately. A managed Mac can reserve approval for its administrator.
+3. Check the Signing line in BUILD-INFO.txt. Starting with 4.15.1, official
+   releases include a Developer ID signed app, resolver and service helper.
+   Apple checks them together. DNSProxy.app carries the notarization ticket.
+   If macOS cannot verify one of these items, stop and follow the signature
+   and ticket checks in MACOS.md.
+
+   Local and ordinary CI builds use ad-hoc signatures. Older releases lack
+   Apple notarization. macOS may also ask about each .command script separately.
+   For a verified script or older build you trust, follow Apple's instructions.
+   A managed Mac may require administrator approval.
 
    Apple’s Open Anyway steps
    https://support.apple.com/en-us/102445#openanyway

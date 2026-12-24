@@ -4,6 +4,8 @@ name: DNSProxy macOS signing pilot
   pull_request:
     paths:
       - .github/workflows/dnsp-apple.yml
+      - .github/workflows/dnsp-modern.yml
+      - scripts/stage-apple-release.sh
       - scripts/apple-keychain.sh
       - scripts/notarize-macos.sh
       - tests/test_notarize_macos.sh
@@ -34,6 +36,7 @@ jobs:
           persist-credentials: false
       - run: |
           bash -n scripts/apple-keychain.sh
+          bash -n scripts/stage-apple-release.sh
           bash -n scripts/notarize-macos.sh
           bash tests/test_notarize_macos.sh
 
