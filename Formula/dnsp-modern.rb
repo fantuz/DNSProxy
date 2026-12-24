@@ -23,11 +23,15 @@ class DnspModern < Formula
     # The service helper installs the resolver beside itself, so they stay together.
     libexec.install build/"dnsp-modern", build/"dnsp-macos", build/"DNSProxy.app"
     bin.install_symlink libexec/"dnsp-modern"
-    # Older pinned launchers lack Python's -B option. Keep their signed resources
-    # read-only too, until the next published release advances the source pin.
-    (bin/"dnsp-gui").write_env_script libexec/"DNSProxy.app/Contents/Resources/gui/dnsp-gui-macos",
-                                      DNSP_GUI_BINARY:         libexec/"dnsp-modern",
-                                      PYTHONDONTWRITEBYTECODE: "1"
+    if native_monitor?
+      # Exec the real bundle path so Bundle.main locates its own resolver.
+      (bin/"dnsp-gui").write_env_script libexec/"DNSProxy.app/Contents/MacOS/DNSProxy", {}
+    else
+      # Preserve the launcher of releases pinned before the native monitor.
+      (bin/"dnsp-gui").write_env_script libexec/"DNSProxy.app/Contents/Resources/gui/dnsp-gui-macos",
+                                        DNSP_GUI_BINARY:         libexec/"dnsp-modern",
+                                        PYTHONDONTWRITEBYTECODE: "1"
+    end
 
     system "/usr/bin/codesign", "--verify", "--deep", "--strict", libexec/"DNSProxy.app"
   end
@@ -44,6 +48,8 @@ class DnspModern < Formula
   end
 
   def caveats
+    desktop = "The native monitor needs no additional runtime."
+    desktop = "This older release needs the GTK runtime: brew install gtk4 pygobject3" unless native_monitor?
     <<~EOS
       Start the resolver in the foreground on loopback, without privileges:
         dnsp-modern -l 127.0.0.1 -p 5053 --bootstrap-address 1.1.1.1
@@ -51,11 +57,8 @@ class DnspModern < Formula
       with metrics on port 9090. It does not change your Mac's DNS settings:
         brew services start dnsp-modern
 
-      This copy was built on your Mac, so macOS does not hold it for first-launch
-      approval. Starting with 4.16.0, open the native monitor directly:
-        open "#{opt_libexec}/DNSProxy.app"
-      For the advanced GTK monitor or a formula still pinned below 4.16.0:
-        brew install gtk4 pygobject3
+      #{desktop}
+      Open "#{opt_libexec}/DNSProxy.app" or run:
         dnsp-gui
     EOS
   end
@@ -69,6 +72,13 @@ class DnspModern < Formula
     system codesign, "--verify", "--deep", "--strict", libexec/"DNSProxy.app"
     system codesign, "--verify", "--strict", libexec/"dnsp-modern"
     system codesign, "--verify", "--strict", libexec/"dnsp-macos"
+    assert_path_exists bin/"dnsp-gui"
+    if native_monitor?
+      refute_path_exists libexec/"DNSProxy.app/Contents/Resources/gui"
+      assert_match "No Homebrew", shell_output("#{bin}/dnsp-gui --help")
+    else
+      assert_path_exists libexec/"DNSProxy.app/Contents/Resources/gui/dnsp-gui-macos"
+    end
 
     # A header that promises one question but carries none gets FORMERR locally,
     # without any upstream request.
@@ -94,5 +104,11 @@ class DnspModern < Formula
       Process.kill "INT", pid
       Process.wait pid
     end
+  end
+
+  private
+
+  def native_monitor?
+    Version.new(version.to_s[/\d+\.\d+\.\d+/]) >= "4.16.0"
   end
 end

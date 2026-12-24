@@ -11,7 +11,7 @@ struct MonitorSettings {
     let arguments: [String]
     let metricsURL: URL
 
-    private static func portNumber(_ text: String) -> UInt16? {
+    static func portNumber(_ text: String) -> UInt16? {
         guard (1...5).contains(text.utf8.count),
               text.utf8.allSatisfy({ (48...57).contains($0) }),
               let number = UInt16(text), number >= 1024 else { return nil }
@@ -63,12 +63,23 @@ struct MonitorSettings {
             return "Use port numbers from 1024 to 65535."
         }
         guard dns != metrics else { return "Choose different ports for DNS and metrics." }
+        return upstreamError(upstreamURL: upstreamURL, bootstrapIP: bootstrapIP)
+    }
+
+    static func bootstrapList(_ raw: String) -> [String] {
+        raw.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
+    static func upstreamError(upstreamURL: String, bootstrapIP: String) -> String? {
         guard let host = upstreamHost(upstreamURL) else {
             return "Use an HTTPS address without credentials, escapes, a query or a fragment."
         }
         if !bootstrapIP.isEmpty {
             guard !numericIP(host) else { return "Leave the bootstrap field empty for a numeric upstream." }
-            guard numericIP(bootstrapIP) else { return "Enter one IPv4 or IPv6 address or leave bootstrap empty." }
+            let addresses = bootstrapList(bootstrapIP)
+            guard addresses.count <= 8, addresses.allSatisfy(numericIP) else {
+                return "Use up to eight comma-separated numeric IP addresses or leave bootstrap empty."
+            }
         }
         return nil
     }
@@ -80,7 +91,7 @@ struct MonitorSettings {
               let url = Self.metricsURL(port: metricsPort) else { return nil }
         metricsURL = url
         var args = ["-l", "127.0.0.1", "-p", String(dns), "-s", upstreamURL, "-m", String(metrics)]
-        if !bootstrapIP.isEmpty { args += ["--bootstrap-address", bootstrapIP] }
+        if !bootstrapIP.isEmpty { args += ["--bootstrap-address", Self.bootstrapList(bootstrapIP).joined(separator: ",")] }
         arguments = args + ["--cache-entries", "256"]
     }
 }

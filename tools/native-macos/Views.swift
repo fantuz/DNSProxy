@@ -5,7 +5,10 @@ import SwiftUI
 @MainActor
 struct ResolverView: View {
     @ObservedObject var monitor: Monitor
-    @StateObject private var advanced = AdvancedWindow()
+    @State private var editing = false
+    @State private var page = "Overview"
+    @State private var transport = "All"
+    @State private var latency = "Client p95"
 
     private var observing: Bool { monitor.active && !monitor.ownsProcess }
 
@@ -24,26 +27,64 @@ struct ResolverView: View {
             .frame(width: 316)
             .background(.regularMaterial)
             Divider()
-            GeometryReader { window in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        status
-                        QueryChart(
-                            title: monitor.historyLabel,
-                            values: monitor.history,
-                            height: max(130, window.size.height - 440)
-                        )
-                        counters(columns: window.size.width < 560 ? 2 : 3)
-                        Label(footer, systemImage: "desktopcomputer")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(22)
+            VStack(alignment: .leading, spacing: 14) {
+                status
+                Picker("View", selection: $page) {
+                    ForEach(["Overview", "Monitoring", "Process", "Diagnostics"], id: \.self) { Text($0) }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                if page == "Process" {
+                    ProcessInspectorView(monitor: monitor)
+                } else if page == "Diagnostics" {
+                    DiagnosticsView(monitor: monitor)
+                } else if page == "Monitoring" {
+                    ReadingsView(monitor: monitor)
+                } else {
+                    overview
                 }
             }
+            .padding(18)
         }
         .background(Color(nsColor: .windowBackgroundColor))
+        .preferredColorScheme(monitor.theme == "dark" ? .dark : monitor.theme == "light" ? .light : nil)
+        .sheet(isPresented: $editing) { AdvancedSettingsView(monitor: monitor) }
+        .onAppear { if monitor.selectedPID != nil { page = "Process" } }
+    }
+
+    private var overview: some View {
+        GeometryReader { window in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    counters(columns: window.size.width < 545 ? 2 : 3)
+                    if monitor.showCharts {
+                        let layout = window.size.width >= 750
+                            ? AnyLayout(HStackLayout(alignment: .top, spacing: 14))
+                            : AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
+                        layout {
+                            VStack {
+                                Picker("Queries", selection: $transport) {
+                                    ForEach(["All", "UDP", "TCP"], id: \.self) { Text($0) }
+                                }.pickerStyle(.segmented)
+                                QueryChart(title: "Queries per second", values: monitor.series[transport] ?? [],
+                                           unit: "queries per second", height: 145)
+                            }
+                            VStack {
+                                Picker("Latency", selection: $latency) {
+                                    ForEach(["Client p95", "Upstream p95"], id: \.self) { Text($0) }
+                                }.pickerStyle(.segmented)
+                                QueryChart(title: "Latency (ms)", values: monitor.series[latency] ?? [],
+                                           unit: "milliseconds", height: 145)
+                            }
+                        }
+                    }
+                    Label(footer, systemImage: "desktopcomputer")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.trailing, 6)
+            }
+        }
     }
 
     private var settings: some View {
@@ -57,7 +98,7 @@ struct ResolverView: View {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Local resolver").font(.headline).accessibilityAddTraits(.isHeader)
-                    Text("127.0.0.1")
+                    Text(observing ? "127.0.0.1" : monitor.options.listenerSummary).lineLimit(2)
                         .font(.system(.body, design: .monospaced))
                         .foregroundStyle(.secondary)
                 }
@@ -70,7 +111,7 @@ struct ResolverView: View {
                 field("Upstream HTTPS URL", value: $monitor.upstreamURL, prompt: "HTTPS resolver URL")
                     .help("Enter an HTTPS URL without credentials, query parameters or a fragment.")
                 field("Bootstrap IP", value: $monitor.bootstrapIP, prompt: "Optional")
-                    .help("Use one IPv4 or IPv6 address for a hostname. Leave blank for numeric HTTPS hosts.")
+                    .help("Use up to eight comma-separated IP addresses for a hostname. Leave blank for numeric HTTPS hosts.")
             }
             .textFieldStyle(.roundedBorder)
             .disabled(monitor.active)
@@ -96,7 +137,9 @@ struct ResolverView: View {
 
     private var actions: some View {
         VStack(alignment: .leading, spacing: 9) {
-            if monitor.active {
+            if monitor.demo {
+                Label("Synthetic data only", systemImage: "waveform.path.ecg")
+            } else if monitor.active {
                 Button {
                     monitor.stop()
                 } label: {
@@ -137,6 +180,7 @@ struct ResolverView: View {
     }
 
     private var actionHint: String {
+        if monitor.demo { return "Close the demo and launch normally for live monitoring." }
         if observing { return "Only the metrics port applies here. Disconnect to edit settings." }
         if monitor.active { return "Stop to edit settings. Closing this window also stops the resolver it started." }
         return "Start forwards eligible queries to your HTTPS provider. Connect uses only the metrics port."
@@ -150,24 +194,29 @@ struct ResolverView: View {
     }
 
     private var advancedControls: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 12) {
             Button {
-                advanced.open()
+                editing = true
             } label: {
-                Label(advanced.running ? "Advanced window open" : "Open advanced controls",
-                      systemImage: "slider.horizontal.3")
+                Label("Resolver options…", systemImage: "slider.horizontal.3")
+                    .frame(maxWidth: .infinity)
             }
+            .controlSize(.large)
             .keyboardShortcut("a", modifiers: [.command, .shift])
-            .disabled(advanced.running)
-            Text("The separate GTK window offers filtering and more diagnostics. It requires Homebrew GTK 4 and PyGObject.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .alert("Couldn’t launch the advanced window", isPresented: $advanced.launchFailed) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("Check your DNSProxy installation. The native monitor can still run independently.")
+            .disabled(monitor.active || monitor.checking)
+            if !observing {
+                ForEach(monitor.options.warnings, id: \.self) { warning in
+                    Label(warning, systemImage: "exclamationmark.triangle")
+                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if monitor.monitoring {
+                HStack {
+                    Button(monitor.paused ? "Resume" : "Pause") { monitor.paused.toggle() }
+                    Button("Sample now") { monitor.sampleNow() }
+                }
+            }
+            SamplingPreferences(monitor: monitor)
         }
     }
 
@@ -262,6 +311,7 @@ private extension View {
 private struct QueryChart: View {
     let title: String
     let values: [Double]
+    let unit: String
     let height: CGFloat
 
     var body: some View {
@@ -272,7 +322,7 @@ private struct QueryChart: View {
                 if let latest = values.last {
                     Text(latest, format: .number.precision(.fractionLength(0...2)))
                         .font(.headline.monospacedDigit())
-                        .accessibilityLabel("Latest queries per second")
+                        .accessibilityLabel("Latest \(unit)")
                         .accessibilityValue(latest.formatted(.number.precision(.fractionLength(0...2))))
                 }
             }
@@ -281,7 +331,7 @@ private struct QueryChart: View {
                     Image(systemName: "chart.xyaxis.line")
                         .font(.title2)
                         .accessibilityHidden(true)
-                    Text("The rate appears after two readings.")
+                    Text("Waiting for interval data.")
                         .multilineTextAlignment(.center)
                 }
                 .foregroundStyle(.secondary)
@@ -304,17 +354,17 @@ private struct QueryChart: View {
 
     private var chart: some View {
         Chart(values.indices, id: \.self) { index in
-            AreaMark(x: .value("Interval", index), y: .value("Queries per second", values[index]))
+            AreaMark(x: .value("Interval", index), y: .value(unit, values[index]))
                 .foregroundStyle(LinearGradient(colors: [.blue.opacity(0.26), .blue.opacity(0.03)],
                                                 startPoint: .top, endPoint: .bottom))
                 .accessibilityHidden(true)
-            LineMark(x: .value("Interval", index), y: .value("Queries per second", values[index]))
+            LineMark(x: .value("Interval", index), y: .value(unit, values[index]))
                 .foregroundStyle(Color.blue)
                 .lineStyle(StrokeStyle(lineWidth: 2, lineJoin: .round))
                 .accessibilityLabel("Interval \(index + 1)")
-                .accessibilityValue("\(values[index].formatted(.number.precision(.fractionLength(0...2)))) queries per second")
+                .accessibilityValue("\(values[index].formatted(.number.precision(.fractionLength(0...2)))) \(unit)")
             if index == values.count - 1 {
-                PointMark(x: .value("Interval", index), y: .value("Queries per second", values[index]))
+                PointMark(x: .value("Interval", index), y: .value(unit, values[index]))
                     .foregroundStyle(Color.blue)
                     .symbolSize(36)
                     .accessibilityHidden(true)

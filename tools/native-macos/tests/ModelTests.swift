@@ -37,9 +37,13 @@ private func settingsTests() throws {
         try check(settings(url: bad) == nil && message?.contains("private") == false,
                   "Accepted an unsafe upstream or echoed private URL content")
     }
-    for bad in ["fixture.invalid", "127.0.0.1:443", "fe80::1%lo0", "127.0.0.1,127.0.0.2"] {
+    for bad in ["fixture.invalid", "127.0.0.1:443", "fe80::1%lo0", "127.0.0.1,,127.0.0.2"] {
         try check(settings(bootstrap: bad) == nil, "Accepted invalid bootstrap address")
     }
+    try check(settings(bootstrap: "127.0.0.1, ::1")?.arguments.contains("127.0.0.1,::1") == true,
+              "Multiple bootstraps not normalized")
+    try check(settings(bootstrap: Array(repeating: loopback, count: 9).joined(separator: ",")) == nil,
+              "Too many bootstrap addresses")
     let numeric = "https://127.0.0.1/dns-query"
     try check(settings(url: numeric) == nil && settings(bootstrap: "::1") != nil,
               "Unexpected bootstrap validation")
@@ -138,6 +142,10 @@ enum ModelTests {
     static func main() async {
         do {
             try settingsTests()
+            try advancedSettingsTests()
+            try telemetryTests()
+            try inspectorTests()
+            try await monitorTests()
             try metricsTests()
             try await lifecycle()
             print("Native DNSProxy settings, metrics, ownership and loopback lifecycle passed.")
@@ -182,6 +190,14 @@ enum ModelTests {
         owner.start()
         try await waitFor("Bundled resolver did not become ready") { owner.ready && owner.ownsProcess }
         try check(owner.metrics.count == 6 && !owner.canStart, "Missing live counters or duplicate start allowed")
+
+        guard let pid = owner.ownedPID, let inspected = ResolverProcess.inspect(pid) else {
+            throw Failure("Unable to inspect owned resolver")
+        }
+        try check(inspected.pid == pid && inspected.resident > 0, "Incorrect process resource sample")
+        if let startup = inspected.options {
+            try check(startup.metrics == metrics.port, "Incorrect owned metrics listener")
+        }
 
         // A second resolver cannot own the first one's listeners. Its monitor
         // must not mistake the existing server's good metrics for its own.

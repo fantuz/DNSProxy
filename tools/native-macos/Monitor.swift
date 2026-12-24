@@ -16,19 +16,19 @@ private final class LocalOnly: NSObject, URLSessionTaskDelegate {
         completionHandler(.cancelAuthenticationChallenge, nil)
     }
 
-    static func makeSession() -> URLSession {
+    static func makeSession(timeout: Double) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:]
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
         config.urlCache = nil
-        config.timeoutIntervalForRequest = 2
-        config.timeoutIntervalForResource = 2
+        config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = timeout
         return URLSession(configuration: config, delegate: LocalOnly(), delegateQueue: nil)
     }
 
-    static func read(_ url: URL, session: URLSession) async throws -> ResolverMetrics {
+    static func read(_ url: URL, session: URLSession) async throws -> TelemetrySample {
         let (bytes, response) = try await session.bytes(from: url)
         defer { bytes.task.cancel() }
         guard let http = response as? HTTPURLResponse, http.url == url, http.statusCode == 200,
@@ -39,7 +39,7 @@ private final class LocalOnly: NSObject, URLSessionTaskDelegate {
             guard body.count < ResolverMetrics.limit else { throw MonitorError.tooLarge }
             body.append(byte)
         }
-        return try ResolverMetrics.parse(body)
+        return try TelemetrySample.parse(body)
     }
 }
 
@@ -62,23 +62,103 @@ final class Monitor: ObservableObject {
     @Published private(set) var detail = "Start a local resolver or connect to an existing metrics listener."
     @Published private(set) var metrics: [Metric] = []
     @Published private(set) var history: [Double] = []
-    let historyLabel = "Queries per second"
-
-    var validationMessage: String? {
-        MonitorSettings.validationError(port: port, metricsPort: metricsPort,
-                                        upstreamURL: upstreamURL, bootstrapIP: bootstrapIP)
+    @Published var selectedPID: Int32?
+    @Published var options = ResolverOptions()
+    @Published var historyLimit = 60 { didSet { trimSeries() } }
+    @Published var interval = 0.5
+    @Published var timeout = 1.0
+    @Published var showCharts = true
+    @Published var paused = false {
+        didSet {
+            if paused != oldValue && monitoring {
+                resetInterval()
+                if paused { status = "Paused" }
+                else { sampleNow() }
+            }
+        }
     }
-    var canStart: Bool { !active && validationMessage == nil }
-    var canConnect: Bool { !active && MonitorSettings.metricsURL(port: metricsPort) != nil }
-
+    @Published private(set) var series: [String: [Double]] = [:]
+    @Published private(set) var currentReport: TelemetryReport?
+    @Published private(set) var lastSampleTime: Date?
+    @Published private(set) var collectionMS = 0.0
+    @Published private(set) var lastInterval = 0.0
+    @Published private(set) var resets = 0
+    @Published private(set) var messages: [String] = []
+    @Published private(set) var demo = false
+    @Published private(set) var checking = false
+    @Published var theme: String
+    private var latest: TelemetrySample?
+    private var window = TelemetryWindow()
+    private var baselineTime: Double?
     private var child: Process?
     private var session: URLSession?
     private var worker: Task<Void, Never>?
     private var stopTimer: Task<Void, Never>?
+    private var events: ResolverEvents?
+    private var eventTask: Task<Void, Never>?
     private var forcedStop = false
+    private var requested = false
+    private var generation = 0
+    var ownedPID: Int32? { child?.processIdentifier }
+    var monitoring: Bool { active && (!ownsProcess || options.metrics) && stopTimer == nil }
+
+    init(configuration: LaunchOptions = LaunchOptions()) {
+        theme = configuration.theme ?? UserDefaults.standard.string(forKey: "monitorAppearance") ?? "system"
+        interval = configuration.interval
+        timeout = configuration.timeout
+        historyLimit = configuration.history
+        showCharts = configuration.charts
+        paused = configuration.paused
+        selectedPID = configuration.pid
+        demo = configuration.demo
+        if demo {
+            active = true
+            clear("Demo", "Synthetic data. No listener or DNS requests.")
+            poll(nil)
+        } else if let initial = configuration.port {
+            metricsPort = initial
+            connect()
+        }
+    }
+
+    var validationMessage: String? {
+        do {
+            _ = try arguments()
+            return nil
+        } catch { return error.localizedDescription }
+    }
+
+    var commandPreview: String {
+        (try? options.commandPreview(port: port, metricsPort: metricsPort, upstreamURL: upstreamURL,
+                                     bootstrapIP: bootstrapIP)) ?? "Check the settings before starting."
+    }
+
+    private func arguments() throws -> [String] {
+        try options.arguments(port: port, metricsPort: metricsPort, upstreamURL: upstreamURL, bootstrapIP: bootstrapIP)
+    }
+
+    func apply(_ options: ResolverOptions, port: String, metricsPort: String, upstreamURL: String,
+               bootstrapIP: String) async throws {
+        guard !active && !checking else { throw MonitorProblem("Stop the session before editing.") }
+        checking = true
+        defer { checking = false }
+        _ = try options.arguments(port: port, metricsPort: metricsPort, upstreamURL: upstreamURL, bootstrapIP: bootstrapIP)
+        if let args = options.policyArguments { try await NativeTools.validatePolicy(args) }
+        try Task.checkCancellation()
+        guard !active else { throw MonitorProblem("A session is already running.") }
+        self.options = options
+        self.port = port
+        self.metricsPort = metricsPort
+        self.upstreamURL = upstreamURL
+        self.bootstrapIP = bootstrapIP
+        clear("Ready to start", "Options validated for the next local resolver.")
+    }
+
+    var canStart: Bool { !active && !checking && !demo && validationMessage == nil }
+    var canConnect: Bool { !active && !checking && !demo && MonitorSettings.metricsURL(port: metricsPort) != nil }
 
     func connect() {
-        guard !active else { return }
+        guard !active && !checking && !demo else { return }
         guard let url = MonitorSettings.metricsURL(port: metricsPort) else {
             clear("Invalid port", "Use a metrics port from 1024 to 65535.")
             return
@@ -89,91 +169,168 @@ final class Monitor: ObservableObject {
     }
 
     func start() {
-        guard !active else { return }
-        guard let settings = MonitorSettings(port: port, metricsPort: metricsPort,
-                                             upstreamURL: upstreamURL, bootstrapIP: bootstrapIP) else {
+        guard !active && !checking && !demo else { return }
+        guard let args = try? arguments() else {
             clear("Invalid settings", validationMessage ?? "Check the listener and upstream settings.")
             return
         }
-        let app = Bundle.main.bundleURL.resolvingSymlinksInPath()
-        let helper = app.appendingPathComponent("Contents/Helpers/dnsp-modern")
-        guard helper.resolvingSymlinksInPath().path == helper.path,
-              FileManager.default.isExecutableFile(atPath: helper.path) else {
+        guard let helper = NativeTools.resolver else {
             clear("Unavailable", "Reinstall the app with its matching resolver.")
             return
         }
-
         let process = Process()
         process.executableURL = helper
-        process.arguments = settings.arguments
-        // Never inherit launchd socket activation, proxy variables or debug settings.
+        process.arguments = args
         process.environment = ["NO_PROXY": "*"]
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
+        let log = ResolverEvents()
+        process.standardError = log.pipe
         process.terminationHandler = { [weak self] exited in
             Task { @MainActor in self?.finished(exited) }
         }
         let launched = ProcessInfo.processInfo.systemUptime
-        do {
-            try process.run()
-        } catch {
+        do { try process.run() } catch {
+            log.close()
             clear("Unavailable", "The resolver could not start. Check the app installation.")
             return
         }
         child = process
+        events = log
+        eventTask = Task { [weak self] in
+            while !Task.isCancelled {
+                self?.flushEvents()
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+        }
         forcedStop = false
         ownsProcess = true
         active = true
-        clear("Starting", "Waiting for the local resolver to open its listeners.")
-        poll(settings.metricsURL, launched: launched)
-    }
-
-    private func poll(_ url: URL, launched: TimeInterval? = nil) {
-        let connection = LocalOnly.makeSession()
-        session = connection
-        worker = Task { [weak self] in
-            var previous: (metrics: ResolverMetrics, time: TimeInterval)?
-            // Give a failed bind time to exit. An older metrics listener on
-            // the same port cannot establish readiness for our new child.
-            if launched != nil { try? await Task.sleep(for: .milliseconds(250)) }
-            while !Task.isCancelled {
-                do {
-                    let reading = try await LocalOnly.read(url, session: connection)
-                    guard !Task.isCancelled, let self else { return }
-                    let now = ProcessInfo.processInfo.systemUptime
-                    if let launched {
-                        guard self.child?.isRunning == true else { return }
-                        guard reading.uptime <= now - launched + 0.5 else { throw MonitorError.invalidResponse }
-                    }
-                    if let previous, let rate = reading.rate(since: previous.metrics, elapsed: now - previous.time) {
-                        self.history = Array(self.history.suffix(59)) + [rate]
-                    } else {
-                        self.history = []
-                    }
-                    previous = (reading, now)
-                    self.metrics = reading.metrics
-                    self.ready = true
-                    self.status = self.ownsProcess ? "Running" : "Connected"
-                    self.detail = self.ownsProcess
-                        ? "Listening on 127.0.0.1:\(self.port). System DNS is unchanged."
-                        : "Read-only monitoring. Disconnecting leaves the resolver running."
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    previous = nil
-                    self?.clear("Unavailable", "No valid metrics. Check the local listener and port. Retrying.")
-                }
-                try? await Task.sleep(for: .seconds(1))
-            }
+        if options.metrics, let url = MonitorSettings.metricsURL(port: metricsPort) {
+            clear("Starting", "Waiting for the local resolver to open its listeners.")
+            poll(url, launched: launched)
+        } else {
+            clear("Launched", "Metrics are disabled. Check process status in the inspector.")
         }
     }
 
+    private func appendMessage(_ message: String) {
+        let time = Date.now.formatted(date: .omitted, time: .standard)
+        messages = Array(messages.suffix(99)) + ["\(time)   \(message)"]
+    }
+    private func flushEvents() { events?.drain().forEach { appendMessage($0) } }
+    func clearMessages() { messages.removeAll() }
+
+    private func resetInterval() {
+        generation += 1
+        baselineTime = nil
+        lastInterval = 0
+        currentReport = nil
+        window.reset()
+        series = [:]
+        history = []
+    }
+    private func trimSeries() {
+        series = series.mapValues { Array($0.suffix(max(1, historyLimit))) }
+        history = series["All"] ?? []
+    }
     private func clear(_ label: String, _ message: String) {
+        if label != status { appendMessage(label + " · " + message) }
         ready = false
         status = label
         detail = message
         metrics = []
-        history = []
+        resetInterval()
+    }
+
+    func sampleNow() { requested = true }
+
+    private func poll(_ url: URL?, launched: TimeInterval? = nil) {
+        latest = nil
+        lastSampleTime = nil
+        resets = 0
+        requested = !paused
+        if paused { status = "Paused" }
+        worker = Task { [weak self] in
+            var tick = 0
+            var next = 0.0
+            if launched != nil { try? await Task.sleep(for: .milliseconds(250)) }
+            while !Task.isCancelled {
+                guard let self else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                if self.requested || (!self.paused && now >= next) {
+                    self.requested = false
+                    await self.collect(url, launched: launched, tick: tick)
+                    next = now + self.interval
+                    tick += 1
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+    }
+
+    private func collect(_ url: URL?, launched: TimeInterval?, tick: Int) async {
+        let request = generation
+        let started = ProcessInfo.processInfo.systemUptime
+        do {
+            let sample: TelemetrySample
+            if let url {
+                let connection = LocalOnly.makeSession(timeout: timeout)
+                session = connection
+                defer { connection.invalidateAndCancel() }
+                sample = try await LocalOnly.read(url, session: connection)
+            } else if demo {
+                sample = TelemetrySample.demo(tick: tick)
+            } else { return }
+            guard !Task.isCancelled, generation == request else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            if let launched {
+                guard child?.isRunning == true else { return }
+                guard sample.base.uptime <= now - launched + 0.5 else { throw MonitorError.invalidResponse }
+            }
+            collectionMS = (now - started) * 1000
+            lastSampleTime = .now
+            latest = sample
+            lastInterval = baselineTime.map { now - $0 } ?? 0
+            let report = window.update(sample: sample, elapsed: lastInterval)
+            baselineTime = now
+            if report.reset {
+                resets += 1
+                series.removeAll()
+                lastInterval = 0
+            }
+            currentReport = report
+            var values = series
+            for key in ["All", "UDP", "TCP", "Client p95", "Upstream p95"] {
+                if let rate = report.rates[key], rate.isFinite {
+                    values[key] = Array((values[key] ?? []).suffix(historyLimit - 1)) + [rate]
+                } else { values[key] = [] }
+            }
+            series = values
+            history = values["All"] ?? []
+            metrics = sample.base.metrics
+            if !ready { appendMessage(demo ? "Demo sample" : "Receiving local metrics.") }
+            ready = true
+            status = paused ? "Paused" : (demo ? "Demo" : (ownsProcess ? "Running" : "Connected"))
+            if demo { detail = "Synthetic data. No listener or DNS requests." }
+            else if ownsProcess { detail = "DNS on \(options.listenerSummary) · port \(port). System DNS unchanged." }
+            else { detail = "Read-only monitoring. Disconnecting leaves the resolver running." }
+        } catch {
+            guard !Task.isCancelled, generation == request else { return }
+            clear("Unavailable", paused ? "No valid metrics. Try a manual refresh." : "No valid metrics. Check the local listener and port. Retrying.")
+        }
+    }
+
+    func snapshot() throws -> Data {
+        guard let latest, let lastSampleTime else { throw MonitorProblem("Collect a sample before exporting.") }
+        let report: [String: Any] = [
+            "format": 1, "demo": demo, "paused": paused, "status": status, "retained": !ready,
+            "sampleTime": ISO8601DateFormatter().string(from: lastSampleTime),
+            "ageSeconds": max(0, -lastSampleTime.timeIntervalSinceNow), "collectionMS": collectionMS,
+            "intervalSeconds": lastInterval, "resets": resets, "counters": latest.counters,
+            "rates": currentReport?.rates ?? [:], "history": series
+        ]
+        return try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
     }
 
     private func cancelMonitoring() {
@@ -210,6 +367,11 @@ final class Monitor: ObservableObject {
         let requested = stopTimer != nil
         stopTimer?.cancel()
         stopTimer = nil
+        flushEvents()
+        events?.close()
+        events = nil
+        eventTask?.cancel()
+        eventTask = nil
         cancelMonitoring()
         child = nil
         ownsProcess = false
@@ -219,7 +381,7 @@ final class Monitor: ObservableObject {
         } else if requested {
             clear("Stopped", "The local resolver has stopped.")
         } else {
-            clear("Exited", "The resolver exited. Check both ports or connect to an existing resolver.")
+            clear("Exited", "Resolver exit code \(process.terminationStatus). Check ports and policy settings.")
         }
     }
 

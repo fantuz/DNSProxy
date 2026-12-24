@@ -70,7 +70,7 @@ def downloads(version, repository, *, macos=True, windows_arm64=True, gui=True,
                    f"**{launcher}**. " if windows_gui else "")
         if tuple(map(int, version.split("."))) >= (4, 16, 0):
             monitor = ("Open **DNSProxy.app** for the native monitor without Homebrew. "
-                       f"Only the [advanced GTK monitor]({docs}/docs/MACOS-GUI.md) needs extra packages. ")
+                       f"The [advanced controls]({docs}/docs/MACOS-GUI.md) are native too. ")
         lines.extend(["Verify the archive before extracting it. **Start-DNSProxy.command** starts the "
                       f"resolver on local port 5053. {monitor}The [macOS guide]({docs}/docs/MACOS.md"
                       "#download-and-start) covers verification, first launch and system DNS.", ""])

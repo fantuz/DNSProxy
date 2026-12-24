@@ -12,11 +12,11 @@ or system DNS change is required for the native monitor.
 | --- | --- | --- |
 | Try the bundled resolver | Choose **Start resolver** (⌘R). Defaults are DNS on `127.0.0.1:5300`, metrics on `127.0.0.1:9090`, 256 cache entries and Cloudflare over HTTPS. | Stops the child process the window started |
 | Watch an existing resolver | Enter its metrics port and choose **Connect to existing resolver** (⌘K). Only that port is used. | Disconnects without stopping the service |
-| Inspect filtering or more diagnostics | Open the optional GTK window (⇧⌘A) after installing the packages below. | The separate GTK window manages its own session |
+| Edit advanced settings | Stop the current session, then open **Resolver options** (⇧⌘A). | Cancel discards the draft. Apply validates it for the next start |
 
 Use ⌘. to stop or disconnect before editing. DNS and metrics need distinct
 ports in the range 1024–65535. A hostname change clears the previous bootstrap
-IP. Supply the correct IP for that provider to avoid a system lookup of the
+IP. Supply up to eight comma-separated IPs for that provider to avoid a system lookup of the
 upstream hostname. Leave it blank for a numeric HTTPS host. Use an HTTPS URL
 without credentials, query parameters, percent escapes or a fragment. The
 resolver receives the endpoint as a command-line argument, so keep private
@@ -28,84 +28,73 @@ For the separate console launcher (DNS port 5053), connect to its metrics
 port 9090 instead of starting a second resolver with that port.
 
 The window shows queries, cache hits, cache entries, upstream requests,
-upstream failures and in-flight queries. A graph shows the last 60 query-rate
-intervals after two valid readings. Only aggregate counters are displayed.
+upstream failures and in-flight queries. Charts start after two valid readings and show 60 samples by default. Only aggregate counters are displayed.
 An unavailable listener clears stale values and the monitor retries. If a
 new resolver exits, check both ports or connect to the running instance.
 
-## Install the desktop dependencies
+## Resolver options
 
-Only the advanced [shared GTK interface](DESKTOP-GUI.md) requires this step.
-It is also the standard desktop for versions before 4.16.0.
+- **Listeners** controls the addresses and client networks. The default is
+  IPv4 loopback only. Restrict clients and check the firewall before adding a
+  non-loopback address. A client allow-list must explicitly include any local
+  clients that should keep access. Metrics always stay on IPv4 loopback.
+  Disable metrics to run the resolver with only process diagnostics available.
+- **Upstreams** includes a second HTTPS provider, failover timing, hedging,
+  custom CA file, EDNS padding, client subnet forwarding, HTTP/3 preference
+  and zeroing the DoH message ID. Failover can send a question to two
+  operators. Enabling ECS can disclose client network information. Both
+  start disabled. TLS certificate checks remain enabled.
+- **Cache & filtering** configures cache size, stale answers, blocklists,
+  allowlists, response policy and automatic reload. The app passes files
+  directly to its bundled resolver in offline validation mode before applying
+  changes. No remote list is downloaded. See [policy files](BLOCKLISTS.md).
+- **Limits** covers per-host connections, per-source limits, TCP deadlines,
+  DoH deadlines and maximum UDP reply size.
 
-Install Homebrew, then run:
+Changes apply only to the next resolver this window starts. For a separately
+installed resolver use **Connect to existing resolver**. The app never launches
+an arbitrary executable or edits an installed service.
 
-```sh
-brew install gtk4 pygobject3
-```
+## Charts, monitoring and diagnostics
 
-Download the native DNSProxy archive matching the Mac's processor from release
-4.10.0 or later and verify it against that release's `SHA256SUMS`. CI artifacts
-also provide the archives with accompanying checksum files. Extract
-the complete archive. Keep `gui/`, `dnsp-modern` and
-`Start-DNSProxy-GUI.command` together. The archive's
-own checksum manifest covers every included source module and launcher.
+Choose **All**, **UDP** or **TCP** in Overview and switch between client and
+upstream p95 latency. Latencies are histogram estimates over a rolling window
+of up to 60 intervals. Missing observations do not count as zero latency.
+Use **Pause** and **Sample now** for manual collection. Sampling and appearance
+controls include refresh interval (0.25–30 s), timeout (0.2–5 s), history
+(20–300 samples), chart visibility and System, Light or Dark appearance.
+Only appearance is saved between launches.
 
-In 4.16.0 and later, select the advanced controls in **DNSProxy.app** or run
-`open -n /Applications/DNSProxy.app --args --gtk`. The GTK monitor has its
-own session. To observe the native resolver, connect to the same metrics
-port. Existing GTK arguments such as `--demo` still choose GTK directly.
-Use `--gtk --help` for the full GTK options. Versions 4.12.0 through 4.15.1
-open GTK directly from Finder. From 4.15.1, both official Mac release
-archives include a Developer ID signed app with a stapled Apple notarization
-ticket. If macOS cannot verify that app, stop and
-[check the signature and ticket](MACOS.md#download-approval-and-signing).
+**Monitoring** shows sample age, resets and interval details for client
+results, upstream attempts and HTTP versions, connection reuse, transfer
+timing, cache, filtering, TCP and capacity. Ratios need a valid denominator.
+Pausing, losing contact or detecting a restart resets the interval baseline.
 
-Earlier releases and ordinary CI builds lack Apple notarization. See
-[first launch](MACOS.md#download-and-start) for those builds and scripts.
-With any desktop archive, double-click **Start-DNSProxy-GUI.command**, or run
-it in Terminal:
+**Process** inspects local resolver instances and launchd status read-only.
+Process information may be unavailable because of macOS permissions.
+Metrics always come from the selected port. A process selection by itself
+does not prove that the selected process owns a metrics socket.
 
-```sh
-./Start-DNSProxy-GUI.command
-```
+**Diagnostics** shows a redacted command preview and up to 100 normalized
+events. Export a JSON snapshot to save aggregate counters, chart series
+and sample health. After a disconnect or failure, any retained reading is
+labelled with its age and state. The snapshot excludes startup arguments,
+URLs, paths, log output and query names. Review it before sharing.
 
-The launcher finds Homebrew on PATH or in its usual Intel/Apple Silicon
-locations, then selects a Homebrew Python able to import GTK 4, PyGObject and
-Cairo. It does not replace system Python or change the user's global PATH.
-If no compatible runtime is found, the launcher displays the dependency-install
-command. DNSProxy.app tells you whether Homebrew is missing (launcher status 3)
-or Homebrew has no Python that can load GTK 4 (status 4), lists the interpreters
-it rejected and why, and offers to copy `brew install gtk4 pygobject3`.
-`dnsp-gui-macos --diagnose` prints a report for a bug report; see
-[If the app or a launcher will not open](MACOS.md#if-the-app-or-a-launcher-will-not-open).
-Use a native Homebrew interpreter for the Mac's processor. With an Intel Python
-translated by Rosetta on Apple Silicon, CPU time and process uptime are shown
-as unavailable because the native clock conversion cannot be verified. Traffic,
-resident memory and process controls remain available.
+## Launch from Terminal
 
-## Use the local resolver or connect to a service
-
-The following controls belong to the advanced GTK interface.
-
-Use **Resolver options…** and **Start resolver** to run a resolver owned by
-that GUI window. The bundled executable is selected automatically.
-**Stop launched resolver** stops that process. These actions do not install or
-stop an existing launchd service or change system DNS.
-Select nonconflicting local DNS and metrics ports when another resolver is
-already running. A failed start, occupied port or missing executable is shown
-in the GUI's diagnostics.
-
-To observe an existing resolver, enable its loopback metrics listener with
-`-m PORT` and connect to that port. For example:
+Open **Start-DNSProxy-GUI.command** in the extracted folder to start the
+same monitor. With a moved app, use the executable inside it.
 
 ```sh
 ./Start-DNSProxy-GUI.command --metrics-port 9090
+/Applications/DNSProxy.app/Contents/MacOS/DNSProxy --demo
+/Applications/DNSProxy.app/Contents/MacOS/DNSProxy --diagnose
 ```
 
-The GUI's metrics requests stay on `127.0.0.1`; it does not expose a remote
-management endpoint. Fields that cannot be inspected with the current user's
-permissions are displayed as unavailable.
+Use `--help` for options including `--pid`, `--interval`, `--timeout`,
+`--history`, `--paused`, `--no-chart`, `--windowed` and `--theme`. Demo mode
+uses synthetic data without starting a resolver or inspecting services.
 
 ### Enable monitoring when installing the launchd service
 
@@ -128,34 +117,19 @@ installations require explicit reconfiguration: restore any managed DNS state,
 uninstall using the native helper and install again with the desired options.
 See [service and reversible DNS integration](MACOS.md#persistent-launchd-service).
 
-## Run from a source checkout
+## Upgrading and native validation
 
-After building or obtaining a compatible native resolver, use:
+Use a fresh folder when upgrading from 4.15.1 or earlier. The earlier GTK
+launcher needed Homebrew. From 4.16.0 the Mac archive contains the native
+monitor, resolver, service helper and two launchers. It includes no Python
+scripts or GTK runtime. The original GTK code and the optional Python feed
+downloader remain in the source repository. Custom `--binary` and `--gtk`
+launches are unsupported in the native app.
 
-```sh
-tools/desktop-gui/dnsp-gui-macos --binary /absolute/path/dnsp-modern
-```
-
-The paths and arguments are passed directly, including paths containing spaces.
-Use `--demo` for labelled synthetic data, or `--help` for connection and sampling
-options. The application source remains shared with Linux and Windows.
-
-## Native validation
-
-The native macOS workflow runs on Intel and Apple Silicon runners. It checks
-the C binaries' system-library dependencies, extracts the archive and verifies
-its checksum manifest. After installing Homebrew GTK, it tests the packaged
-launcher, native process adapters and real GTK interface against the bundled
-resolver. CLI, launchd and protocol tests follow using the same extracted
-executables. Before installing GTK, CI verifies the native window and
-bundle signature with a system-only PATH. Run `bash scripts/test-native-macos.sh`
-after building to exercise the real bundled resolver, observer disconnect,
-port conflict and shutdown without changing system DNS. GTK scenarios use separate processes to satisfy AppKit's
-application-lifetime requirements.
-
-The workflow preserves screenshots, test results and Homebrew package versions
-as `dnsp-macos-gui-evidence-ARCH` for 14 days. Launcher unit tests cover paths
-with spaces, exact argv forwarding, compatible interpreter selection and clear
-errors without requiring a Mac. Launchd acceptance also verifies the optional
-metrics listener through real HTTP queries and rejects invalid/conflicting
-metric port arguments before creating an installation.
+To build with Apple's developer tools, run `bash scripts/build-macos.sh`
+then `bash scripts/test-native-macos.sh`. CI on both architectures checks
+the extracted app's signature, system libraries and window ownership using
+a system-only PATH. Loopback fixtures exercise the bundled resolver, a port
+conflict, observer disconnect, recovery and shutdown. These tests leave the
+Mac's adapter DNS settings unchanged. Follow the [Mac verification guide](MACOS.md#download-approval-and-signing)
+for the official downloads.

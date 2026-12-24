@@ -53,13 +53,13 @@ The optional [desktop interface](docs/DESKTOP-GUI.md) displays startup settings,
 query activity, latency and daemon statistics on Linux, Windows and macOS.
 It includes grouped settings, diagnostics and controls for a resolver started
 by the interface. Monitoring an existing service is read-only. Linux packages,
-bundled Windows desktop installers and a Homebrew-based Mac launcher provide
+bundled Windows desktop installers and a native Mac app provide
 the platform-specific distribution formats.
 
 Current releases contain 22 downloadable packages and source bundles plus `SHA256SUMS`. These include Linux
 daemon/GUI packages, Windows portable ZIPs, resolver/service and bundled desktop
 setup EXEs, matching desktop-runtime source ZIPs, and native macOS archives with
-the Finder app for the Homebrew-based GUI. Each build records its source revision in
+the SwiftUI monitor. Each build records its source revision in
 addition to the version number. See the [latest release and downloads](https://github.com/fantuz/DNSProxy/releases/latest#downloads).
 
 [Windows setup guide](docs/WINDOWS.md)
@@ -87,8 +87,8 @@ On **macOS 15 or later**, choose the **Intel** or **Apple Silicon** archive,
 it into its own folder. From [4.16.0](docs/releases/4.16.0.md), open **DNSProxy.app**
 to start a local resolver on port **5300** or watch an existing one. The native
 monitor runs without Homebrew, Python or Rosetta. **Start-DNSProxy.command**
-still starts the console resolver on port **5053**. Only the optional
-[advanced GTK monitor](docs/MACOS-GUI.md) needs Homebrew packages.
+still starts the console resolver on port **5053**. The [native monitor](docs/MACOS-GUI.md) also handles
+filtering, traffic charts, failover, advanced settings and diagnostics.
 
 Starting with [4.15.1](docs/releases/4.15.1.md), the release app, resolver and
 service helper are signed with Developer ID and submitted together for Apple
@@ -768,7 +768,7 @@ The [4.11.0 release notes](docs/releases/4.11.0.md) cover DNS outcome metrics,
 HTTPS/SVCB and negative caching, desktop settings validation, Windows service
 reconfiguration and measured Apple Silicon build times.
 The [4.10.0 release notes](docs/releases/4.10.0.md) describe the shared desktop
-interface, native Windows GUI installers and Homebrew Mac launcher.
+interface, native Windows GUI installers and native Mac monitor.
 See the [4.9.0 release notes](docs/releases/4.9.0.md) for faster desktop
 sampling, timestamped charts, balanced information panels and CI build reuse.
 The [4.8.0 release notes](docs/releases/4.8.0.md) cover stable desktop refresh,

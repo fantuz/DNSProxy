@@ -4,8 +4,8 @@
 
 Starting with 4.15.1, merging a new `VERSION` into protected `master` starts
 the [release workflow](../.github/workflows/dnsp-modern.yml). A tag push
-cannot start signing or publish a release. The Mac app still needs the
-[Homebrew GTK runtime](MACOS-GUI.md).
+cannot start signing or publish a release. The [Mac monitor](MACOS-GUI.md) in 4.16.0 and
+later is entirely native, including the advanced controls.
 
 1. Review the release commit, workflow changes and native macOS test results
    before approving the `apple-signing` deployment. Reject unexpected runs.

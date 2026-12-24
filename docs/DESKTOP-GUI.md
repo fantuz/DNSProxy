@@ -6,7 +6,7 @@ independent of Python/GTK. The desktop runs as an ordinary user and does not
 install services or change adapter DNS settings.
 
 The shared interface ships in Linux GUI packages, Windows desktop installers
-and native Mac archives with a Finder app. Release 4.11.0 adds client
+and Mac archives before 4.16.0. Release 4.11.0 adds client
 DNS response codes, interval monitoring and validation of filtering files.
 See the [4.11.0 release notes](releases/4.11.0.md).
 
@@ -18,7 +18,7 @@ See the [4.11.0 release notes](releases/4.11.0.md).
 | Rocky Linux 9 | Optional architecture-independent GUI RPM |
 | Windows x64 | `dnsp-modern-VERSION-windows-amd64-gui-setup.exe` |
 | Windows 11 ARM64 | `dnsp-modern-VERSION-windows-arm64-gui-setup.exe` with native ARM64 runtime |
-| macOS 15+, Intel and Apple Silicon | [DNSProxy.app](MACOS-GUI.md) opens a native monitor from 4.16.0. The advanced GTK interface described here uses Homebrew. |
+| macOS 15+, Intel and Apple Silicon | [DNSProxy.app](MACOS-GUI.md) opens a native monitor from 4.16.0. Advanced controls are native too. GTK remains in the source tree. |
 
 The Windows desktop setup includes private Python/GTK libraries and adds a
 **DNSProxy desktop** Start Menu shortcut. No separate Python or MSYS2
@@ -37,13 +37,10 @@ and is not required to run the application. Verify downloads with the release's
 `SHA256SUMS`. Windows setup EXEs and Windows binaries are currently unsigned.
 
 On macOS, open **DNSProxy.app** for the native monitor in 4.16.0 or later.
-For the shared controls below, run `brew install gtk4 pygobject3` and
-open **Start-DNSProxy-GUI.command**. The app includes its own resolver.
-Starting with 4.15.1,
-both Mac release archives include a [signed, notarized app](MACOS.md#download-approval-and-signing).
-The launcher chooses a compatible Homebrew Python without changing the system
-Python or your global environment. The native CLI runs independently of
-Homebrew. See the [Mac desktop guide](MACOS-GUI.md).
+See the [Mac desktop guide](MACOS-GUI.md) for the SwiftUI equivalents of the
+shared controls below. The official Mac releases have included a [signed,
+notarized app](MACOS.md#download-approval-and-signing) since 4.15.1.
+The GTK source remains available for source-based setups.
 
 ## Monitor an existing resolver
 
@@ -211,7 +208,7 @@ desktop installer jobs to pass and publishes their exact tested bytes.
 The suite also launches the installed Start Menu shortcut and exercises owned
 process controls through the private GUI interpreter without an initial console.
 
-Mac tests use the GUI source and launcher extracted from the actual release
-archive, on both Intel and Apple Silicon. The functional CI matrix does not cover
+Mac tests launch the extracted native app and use its real embedded
+resolver on both Intel and Apple Silicon. The functional CI matrix does not cover
 all physical devices, mixed-DPI or multi-monitor configurations, accessibility
 tools, or long-duration desktop sessions.

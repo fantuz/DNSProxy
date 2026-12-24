@@ -109,7 +109,7 @@ class ReleaseNoteTests(unittest.TestCase):
         block, names = self.module.downloads("4.16.0", self.project)
         self.assertIn("native monitor without Homebrew", block)
         self.assertNotIn("brew install", block)
-        self.assertIn("advanced GTK monitor", block)
+        self.assertIn("advanced controls", block)
         guide = self.module.render("4.16.0", self.project, names, "v4.15.1-modern")
         self.assertIn("/compare/v4.15.1-modern...v4.16.0-modern", guide)
         self.assertIn("/blob/v4.16.0-modern/docs/MACOS-GUI.md", guide)

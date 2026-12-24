@@ -34,7 +34,7 @@ DNSProxy on macOS 15 or newer
    For a damaged or malware warning, stop and recheck the official download and
    checksum. Report a persistent warning through the project's security policy.
 
-4. Only the optional advanced GTK monitor needs "brew install gtk4 pygobject3".
-   See MACOS-GUI.md for details. To diagnose that runtime, run:
-   DNSProxy.app/Contents/Resources/gui/dnsp-gui-macos --diagnose
-   Remove private paths before sharing a report. MACOS.md lists common fixes.
+4. Open Resolver options for filtering, cache, upstream and network limits.
+   Start-DNSProxy-GUI.command opens the same SwiftUI app. See MACOS-GUI.md.
+   Check the native app from Terminal without installing any packages:
+   DNSProxy.app/Contents/MacOS/DNSProxy --diagnose

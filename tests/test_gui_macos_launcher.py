@@ -1,4 +1,4 @@
-"""Homebrew interpreter selection, argv integrity and the extracted Mac GUI."""
+"""Independent GTK source fixtures and the native-only macOS archive."""
 
 from contextlib import contextmanager
 import hashlib
@@ -26,7 +26,8 @@ def resource_manifest(app):
 
 
 @unittest.skipIf(sys.platform == "win32", "POSIX launcher fixtures")
-class MacGuiLauncherTests(unittest.TestCase):
+class SourceMacGuiLauncherTests(unittest.TestCase):
+    """The optional source launcher is never copied into the release."""
     @contextmanager
     def fixture(self):
         with tempfile.TemporaryDirectory(prefix="DNSProxy GUI launcher ") as temporary:
@@ -393,43 +394,47 @@ class MacGuiLauncherTests(unittest.TestCase):
             self.assertIn("requires macOS", result.stderr)
             self.assertFalse((root / "argv.json").exists())
 
-    def test_packaged_command_selects_adjacent_binary_from_another_directory(self):
+
+class PackagedCommandTests(unittest.TestCase):
+    def test_command_uses_only_the_adjacent_native_launcher(self):
+        command = (ROOT / "packaging/macos/Start-DNSProxy-GUI.command").read_text()
+        self.assertIn(command.splitlines()[0], {"#!/bin/sh", "#!/bin/bash"})
+        self.assertIn("DNSProxy.app/Contents/MacOS/DNSProxy", command)
+        self.assertIn('"$@"', command)
+        self.assertNotRegex(command.lower(), r"\b(brew|python[0-9.]*|dnsp-gui-macos)\b")
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX launcher fixture")
+    def test_packaged_command_preserves_arguments_from_another_directory(self):
         with tempfile.TemporaryDirectory(prefix="DNSProxy portable GUI ") as temporary:
             root = Path(temporary) / "portable bundle"
-            (root / "gui").mkdir(parents=True)
+            handoff = root / "DNSProxy.app/Contents/MacOS/DNSProxy"
+            handoff.parent.mkdir(parents=True)
             command = root / "Start-DNSProxy-GUI.command"
             shutil.copyfile(
                 ROOT / "packaging/macos/Start-DNSProxy-GUI.command", command
             )
             log = root / "argv.json"
-            handoff = root / "gui/dnsp-gui-macos"
             handoff.write_text(
                 f"#!{sys.executable}\nimport json,sys\nfrom pathlib import Path\n"
                 f"Path({str(log)!r}).write_text(json.dumps(sys.argv[1:]))\n"
             )
             handoff.chmod(0o755)
+            arguments = ["--metrics-port", "9110", "an apostrophe's value; $(not-a-command)"]
             result = subprocess.run(
-                ["/bin/sh", str(command), "--metrics-port", "9110"],
+                ["/bin/bash", str(command), *arguments],
                 cwd=temporary,
+                env=dict(os.environ, PATH="/usr/bin:/bin:/usr/sbin:/sbin"),
                 text=True,
                 capture_output=True,
                 timeout=5,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(
-                json.loads(log.read_text()),
-                [
-                    "--binary",
-                    str((root / "dnsp-modern").resolve()),
-                    "--metrics-port",
-                    "9110",
-                ],
-            )
+            self.assertEqual(json.loads(log.read_text()), arguments)
 
 
 @unittest.skipUnless(
     sys.platform == "darwin" and os.environ.get("DNSP_TEST_BINARY"),
-    "Requires the extracted native macOS archive and Homebrew GUI runtime",
+    "Requires the extracted native macOS archive",
 )
 class NativeMacGuiPackageTests(unittest.TestCase):
     def test_payload_checksums_and_launcher_from_another_directory(self):
@@ -437,11 +442,9 @@ class NativeMacGuiPackageTests(unittest.TestCase):
         expected = {
             "Start-DNSProxy-GUI.command",
             "MACOS-GUI.md",
-            "gui/dnsp-gui.py",
-            "gui/dnsp-gui-macos",
-            "gui/chart.py",
-            "gui/monitor.py",
-            "gui/launcher.py",
+            "DNSProxy.app/Contents/MacOS/DNSProxy",
+            "DNSProxy.app/Contents/Helpers/dnsp-modern",
+            "DNSProxy.app/Contents/Resources/MACOS-GUI.md",
         }
         found = set()
         for line in (root / "SHA256SUMS").read_text().splitlines():
@@ -461,18 +464,42 @@ class NativeMacGuiPackageTests(unittest.TestCase):
         }
         self.assertEqual(found, actual)
         self.assertTrue(os.access(root / "Start-DNSProxy-GUI.command", os.X_OK))
-        self.assertTrue(os.access(root / "gui/dnsp-gui-macos", os.X_OK))
+        self.assertFalse((root / "gui").exists())
+        self.assertFalse(list(root.rglob("*.py")))
+        app = root / "DNSProxy.app"
+        self.assertFalse((app / "Contents/Resources/gui").exists())
+        for item in app.rglob("*"):
+            self.assertFalse(item.is_symlink(), item)
+            self.assertNotIn(item.suffix.lower(), {".py", ".pyc", ".pyo", ".sh"}, item)
+            if item.is_file() and os.access(item, os.X_OK):
+                self.assertIn(
+                    item.relative_to(app).as_posix(),
+                    {"Contents/MacOS/DNSProxy", "Contents/Helpers/dnsp-modern"},
+                )
+        command = root / "Start-DNSProxy-GUI.command"
+        self.assertEqual(
+            command.read_bytes(),
+            (ROOT / "packaging/macos/Start-DNSProxy-GUI.command").read_bytes(),
+        )
+        env = dict(os.environ, PATH="/usr/bin:/bin:/usr/sbin:/sbin")
         with tempfile.TemporaryDirectory() as current:
             result = subprocess.run(
-                [str(root / "Start-DNSProxy-GUI.command"), "--help"],
+                [command, "--help"],
                 cwd=current,
+                env=env,
                 text=True,
                 capture_output=True,
                 timeout=15,
             )
+            for args in (["--gtk"], ["--binary", "/untrusted/resolver"], ["--metrics-port", "0"]):
+                with self.subTest(args=args):
+                    rejected = subprocess.run(
+                        [command, *args], cwd=current, env=env, capture_output=True, timeout=15
+                    )
+                    self.assertEqual(rejected.returncode, 2)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--metrics-port", result.stdout)
-        self.assertIn("--binary", result.stdout)
+        self.assertIn("--diagnose", result.stdout)
 
 
 if __name__ == "__main__":

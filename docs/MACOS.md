@@ -1,8 +1,7 @@
 # Native macOS builds
 
 From 4.16.0 the [Finder monitor](MACOS-GUI.md), resolver and service helper
-run without Homebrew. The advanced GTK interface remains available as an
-option. To build on your own Mac
+run without Homebrew. This includes advanced controls. To build on your own Mac
 instead of downloading, see [Install with Homebrew](#install-with-homebrew).
 
 DNSProxy uses the same C resolver on macOS, Linux and Windows. Native packages
@@ -36,8 +35,8 @@ Proceed when you see **Archive verified**. In the extracted folder, run
 release downloads include a Developer ID signed and notarized **DNSProxy.app**.
 Move the app to Applications and double-click it. From 4.16.0 the native
 monitor opens directly. Choose a local resolver on port 5300 or connect to
-an existing resolver's metrics on port 9090. For the 4.15.1 monitor or the
-optional advanced controls, install the [GTK runtime](MACOS-GUI.md).
+an existing resolver's metrics on port 9090. The older 4.15.1
+monitor requires GTK. See the [monitor guide](MACOS-GUI.md) for migration.
 If macOS cannot verify the
 app, resolver or service helper, stop and [check the signatures and app
 ticket](#download-approval-and-signing).
@@ -91,14 +90,11 @@ dnsp-modern -l 127.0.0.1 -p 5053 --bootstrap-address 1.1.1.1
 The formula runs `scripts/build-macos.sh` at a release tag and a fixed commit, then
 installs the resolver, the service helper and **DNSProxy.app** into Homebrew's
 `libexec` directory. `dnsp-modern` is linked into your `PATH`. For a formula
-pinned to 4.16.0 or later, open the native monitor directly. The separate
-`dnsp-gui` command still launches GTK.
+pinned to 4.16.0 or later, both Finder and `dnsp-gui` open the native monitor.
+Earlier pins use GTK. Check the version first.
 
 ```sh
 open "$(brew --prefix dnsp-modern)/libexec/DNSProxy.app"
-# Only for dnsp-gui or the desktop app in older versions
-brew install gtk4 pygobject3
-dnsp-gui
 ```
 
 To keep the resolver running in the background, start it as a Homebrew service:
@@ -137,8 +133,7 @@ Match what you see. Each row assumes you verified the archive as described above
 | A warning about an older ad-hoc build or a separate `.command` launcher | macOS checks each downloaded item individually | For a verified item you trust, follow the [per-item approval steps](#download-and-start) |
 | **DNSProxy is damaged and can't be opened** | An incomplete or altered download, or a copy macOS refuses to run | Download again, verify the checksum, then run `codesign --verify --deep --strict --verbose=2 /Applications/DNSProxy.app`. If the check fails, discard the copy. If it passes, the files match their signature and the refusal comes from Gatekeeper policy: report it with the details below |
 | **You can't use this version of the application with this version of macOS**, or the Mac is not supported | macOS older than 15, or the archive for the other processor | Check **About This Mac** and use the matching archive. The packages require macOS 15 or newer |
-| **DNSProxy could not open the desktop monitor** | The optional GTK launcher could not start Homebrew Python or load GTK 4 | For the advanced controls, use **Copy Command**, install the dependencies and retry. For native monitoring, open 4.16.0 or later from Finder without arguments |
-| The formula's `dnsp-gui` command fails | This command always starts GTK | Run `dnsp-gui --diagnose` and check the Python and GTK versions |
+| A launcher asks for GTK or Python | You may have opened an older copy | Check the app version. Extract 4.16.0 or later into an empty folder and open that copy directly |
 | The native monitor quits on launch | Startup failed before the window opened | Confirm the release, architecture and signature. Run `/Applications/DNSProxy.app/Contents/MacOS/DNSProxy` in Terminal without arguments and report the error after removing private details |
 
 <a id="approving-a-verified-folder-at-once"></a>
@@ -147,20 +142,11 @@ Match what you see. Each row assumes you verified the archive as described above
 Removing it for the entire folder disables checks for every item. To inspect
 the attributes macOS recorded for a particular app, run `xattr -l DNSProxy.app`.
 
-**Collecting GTK details for a report.** Run the launcher from Terminal. Inside the
-app it is `DNSProxy.app/Contents/Resources/gui/dnsp-gui-macos`. In the extracted
-folder it is `gui/dnsp-gui-macos`.
-
-```sh
-/Applications/DNSProxy.app/Contents/Resources/gui/dnsp-gui-macos --diagnose
-```
-
-The report lists the macOS version and processor, whether the app is quarantined
-or running from a randomized Gatekeeper location, whether its signature seal
-verifies, the bundled resolver version, the Homebrew installation, and each
-Homebrew Python with the reason it could not load GTK 4. It contains file
-paths, which can include your user name. Redact them. Add the alert wording and the macOS
-version when you [open an issue](https://github.com/fantuz/DNSProxy/issues).
+**Collecting details for a report.** From 4.16.0, check the native bundle with
+`/Applications/DNSProxy.app/Contents/MacOS/DNSProxy --diagnose`. The report
+identifies the architecture and version and checks the bundle signature.
+Use the separate ticket checks below for official downloads. Remove private
+paths and hostnames before [opening an issue](https://github.com/fantuz/DNSProxy/issues).
 
 ## Port 53 and system DNS
 
@@ -259,15 +245,15 @@ case. The helper does not remove profiles or disable VPNs.
 The native helper accepts `install --blocklist FILE --allowlist FILE` alongside
 the existing upstream/bootstrap/CA arguments. It copies and validates policy
 files for the unprivileged resolver. See [blocklists](BLOCKLISTS.md) for syntax,
-DNSSEC behaviour, automatic reloads and the optional Python update helper.
+DNSSEC behaviour, automatic reloads and the optional feed downloader in the source repository.
 
 ## Download approval and signing
 
 The v4.11.1 archives provide `.command` launchers. Starting with v4.12.0, the
 archives also include **DNSProxy.app** for Finder. The app contains the desktop code and a copy of the
 resolver, so it can be moved to `~/Applications` on its own. From 4.16.0,
-the regular Finder window uses SwiftUI and Charts. Only the advanced GTK
-monitor needs Homebrew. [Desktop setup](MACOS-GUI.md)
+the entire Finder window uses SwiftUI and Charts, including advanced controls.
+[Desktop setup](MACOS-GUI.md)
 
 From release 4.15.1, the Intel and Apple Silicon downloads each include
 three Developer ID signed components. Apple checks **DNSProxy.app**, the

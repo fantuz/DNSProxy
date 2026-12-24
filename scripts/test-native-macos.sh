@@ -21,9 +21,12 @@ contents="$scratch/DNSProxy.app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Helpers"
 cp "$source_app/Contents/Info.plist" "$contents/"
 cp "$helper" "$contents/Helpers/"
+sources=()
+for file in tools/native-macos/*.swift; do
+    [[ $file == */Entry.swift ]] || sources+=("$file")
+done
 xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -target "$arch-apple-macosx15.0" \
-    tools/native-macos/MonitorModel.swift tools/native-macos/Monitor.swift \
-    tools/native-macos/tests/ModelTests.swift -o "$contents/MacOS/DNSProxy"
+    "${sources[@]}" tools/native-macos/tests/*.swift -o "$contents/MacOS/DNSProxy"
 codesign --force --sign - "$scratch/DNSProxy.app"
 cmp "$helper" "$contents/Helpers/dnsp-modern"
 "$contents/MacOS/DNSProxy"
