@@ -28,6 +28,7 @@ def resource_manifest(app):
 @unittest.skipIf(sys.platform == "win32", "POSIX launcher fixtures")
 class SourceMacGuiLauncherTests(unittest.TestCase):
     """The optional source launcher is never copied into the release."""
+
     @contextmanager
     def fixture(self):
         with tempfile.TemporaryDirectory(prefix="DNSProxy GUI launcher ") as temporary:
@@ -419,7 +420,11 @@ class PackagedCommandTests(unittest.TestCase):
                 f"Path({str(log)!r}).write_text(json.dumps(sys.argv[1:]))\n"
             )
             handoff.chmod(0o755)
-            arguments = ["--metrics-port", "9110", "an apostrophe's value; $(not-a-command)"]
+            arguments = [
+                "--metrics-port",
+                "9110",
+                "an apostrophe's value; $(not-a-command)",
+            ]
             result = subprocess.run(
                 ["/bin/bash", str(command), *arguments],
                 cwd=temporary,
@@ -491,10 +496,18 @@ class NativeMacGuiPackageTests(unittest.TestCase):
                 capture_output=True,
                 timeout=15,
             )
-            for args in (["--gtk"], ["--binary", "/untrusted/resolver"], ["--metrics-port", "0"]):
+            for args in (
+                ["--gtk"],
+                ["--binary", "/untrusted/resolver"],
+                ["--metrics-port", "0"],
+            ):
                 with self.subTest(args=args):
                     rejected = subprocess.run(
-                        [command, *args], cwd=current, env=env, capture_output=True, timeout=15
+                        [command, *args],
+                        cwd=current,
+                        env=env,
+                        capture_output=True,
+                        timeout=15,
                     )
                     self.assertEqual(rejected.returncode, 2)
         self.assertEqual(result.returncode, 0, result.stderr)

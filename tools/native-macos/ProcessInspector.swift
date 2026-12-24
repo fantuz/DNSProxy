@@ -91,7 +91,7 @@ struct ResolverProcess: Sendable {
 
     private static func resolver(_ pid: Int32) -> Bool {
         var path = [CChar](repeating: 0, count: 4096)
-        let length = path.withUnsafeMutableBytes { proc_pidpath(pid, $0.baseAddress, UInt32($0.count)) }
+        let length = path.withUnsafeMutableBytes { proc_pidpath(pid, $0.baseAddress!, UInt32($0.count)) }
         guard length > 0 else { return false }
         return String(cString: path).hasSuffix("/dnsp-modern")
     }
@@ -103,7 +103,7 @@ struct ResolverProcess: Sendable {
         var name = [CChar](repeating: 0, count: 64)
         return pids.prefix(Int(count)).filter { pid in
             guard pid > 0 else { return false }
-            let length = name.withUnsafeMutableBytes { proc_name(pid, $0.baseAddress, UInt32($0.count)) }
+            let length = name.withUnsafeMutableBytes { proc_name(pid, $0.baseAddress!, UInt32($0.count)) }
             return length > 0 && String(cString: name) == "dnsp-modern" && resolver(pid)
         }.sorted()
     }
@@ -183,7 +183,7 @@ enum ResolverService {
         var data = Data()
         var bytes = [UInt8](repeating: 0, count: 4096)
         while ProcessInfo.processInfo.systemUptime < deadline {
-            let count = bytes.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
+            let count = bytes.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress!, $0.count) }
             if count > 0 {
                 guard data.count + count <= 65536 else { return "Unavailable" }
                 data.append(contentsOf: bytes.prefix(count))
