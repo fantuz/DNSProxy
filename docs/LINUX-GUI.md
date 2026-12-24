@@ -17,14 +17,20 @@ desktop distributions.
 
 ## Preview
 
-The screenshot below shows the earlier Linux interface during a GTK regression
-with a real local resolver and 25 controlled DNS queries, including five NXDOMAIN
-replies. Its timestamps and rates are observed samples from a local DoH fixture.
+The **Live** indicator means the monitor is receiving metrics. This Dark
+view shows the query rate and client latency while a local resolver handles
+test traffic. The rates describe that short run.
 
-![Earlier Linux interface with measured query activity and elapsed-time axes](images/linux-gui-poc-live-activity.png)
+![Live DNS query activity and client reply latency in Dark mode](images/linux-gui-poc-live-activity.png)
 
-The startup-options screenshot shows the earlier interface with labelled
-synthetic demo data:
+Choose **Preferences → Appearance** to switch between Dark, Light and System.
+In the Light view below, sampling is paused. **Refresh now** takes one sample
+without resuming automatic updates.
+
+![Paused monitor in Light mode with synthetic demo data](images/linux-gui-poc-demo-overview.png)
+
+**Startup options** shows the selected resolver's settings. In demo mode the
+values are synthetic and the controls are read-only.
 
 ![Read-only startup options represented by On/Off controls](images/linux-gui-poc-demo-startup-options.png)
 

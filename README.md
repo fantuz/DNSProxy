@@ -670,9 +670,10 @@ dependency on the graphical interface.
 
 ![Linux GUI with real local CI query activity and separated panels](docs/images/linux-gui-poc-live-activity.png)
 
-The screenshot records the Linux monitor in release 4.9.0, using real local DNS
-queries in CI. The shared desktop guide describes the current interface.
-The following source example displays explicitly labelled synthetic data:
+The Linux monitor above shows local DNS traffic during an automated test.
+**Preferences → Appearance** switches between Dark, Light and System.
+See the [Linux preview](docs/LINUX-GUI.md#preview) for the Light theme and
+startup options. To try the monitor with synthetic data, run
 
 ```sh
 sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-4.0
