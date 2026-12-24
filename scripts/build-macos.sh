@@ -48,14 +48,22 @@ compile() {
 compile resolver "${flags[@]}" -DDNSP_VERSION="\"$version\"" -o "$bundle/dnsp-modern" dnsp-modern.c -L"$sdk/usr/lib" -lcurl
 compile helper "${release_flags[@]}" -fobjc-arc -fblocks -Wall -Wextra -Werror \
     -o "$bundle/dnsp-macos" packaging/macos/dnsp-macos.m -framework Foundation -framework SystemConfiguration
-compile desktop "${release_flags[@]}" -fobjc-arc -Wall -Wextra -Werror \
-    -o "$contents/MacOS/DNSProxy" packaging/macos/desktop-main.m -framework AppKit
+compile gtk-adapter -arch "$arch" -isysroot "$sdk" -mmacosx-version-min=15.0 -O2 \
+    -fobjc-arc -Wall -Wextra -Werror -c packaging/macos/desktop-main.m -o "dist/macos-$arch-gtk.o"
 compile dns-tests "${release_flags[@]}" -fobjc-arc -fblocks -Wall -Wextra -Werror -Wno-unused-function \
     -o dist/macos-dns-tests tests/test_macos_dns.m -framework Foundation -framework SystemConfiguration
 for probe in platform curl_callbacks; do
     compile "$probe" "${flags[@]}" -o "dist/macos-$probe" "tests/test_$probe.c" -L"$sdk/usr/lib" -lcurl
 done
 wait_builds
+# Only the advanced mode uses the GTK adapter. SwiftUI and Charts are supplied
+# by macOS. Keep the C/Objective-C compiler flags separate from swiftc's.
+swift_flags=(-swift-version 5 -parse-as-library -O -target "$arch-apple-macosx15.0" -sdk "$sdk")
+if [[ $profile == release ]]; then swift_flags+=(-Xlinker -dead_strip); fi
+/usr/bin/time -p -o "dist/macos-build-$arch-desktop.time" \
+    /usr/bin/xcrun --sdk macosx swiftc "${swift_flags[@]}" \
+    -import-objc-header packaging/macos/desktop-main.h -framework AppKit \
+    tools/native-macos/*.swift "dist/macos-$arch-gtk.o" -o "$contents/MacOS/DNSProxy"
 # Reject accidental dependencies on the builder's Homebrew or workspace paths.
 for executable in dnsp-modern dnsp-macos DNSProxy.app/Contents/MacOS/DNSProxy; do
     [[ $(lipo -archs "$bundle/$executable") == "$arch" ]] || {
@@ -97,7 +105,9 @@ chmod 755 "$bundle/Start-DNSProxy.command" "$bundle/Start-DNSProxy-GUI.command" 
     printf 'CPU target: compiler portable baseline; no builder-specific CPU features\n'
     printf 'Compilation profile: %s\nCompilation workers: %s\n' "$profile" "$workers"
     printf 'Signing: ad-hoc integrity signatures; no Developer ID or Apple notarization\n'
-    printf 'Optional GUI: GTK 4/PyGObject/Cairo from Homebrew; source included under gui/\n'
+    printf 'Finder monitor: native SwiftUI and Charts, no Homebrew required\n'
+    printf 'Optional advanced GUI: GTK 4/PyGObject/Cairo from Homebrew; source included under gui/\n'
+    /usr/bin/xcrun --sdk macosx swiftc --version
     "$bundle/dnsp-modern" --version
     sw_vers
     "$compiler" --version

@@ -18,7 +18,7 @@ See the [4.11.0 release notes](releases/4.11.0.md).
 | Rocky Linux 9 | Optional architecture-independent GUI RPM |
 | Windows x64 | `dnsp-modern-VERSION-windows-amd64-gui-setup.exe` |
 | Windows 11 ARM64 | `dnsp-modern-VERSION-windows-arm64-gui-setup.exe` with native ARM64 runtime |
-| macOS 15+, Intel and Apple Silicon | [DNSProxy.app](MACOS-GUI.md) in the matching native archive, with GTK and PyGObject supplied by Homebrew |
+| macOS 15+, Intel and Apple Silicon | [DNSProxy.app](MACOS-GUI.md) opens a native monitor from 4.16.0. The advanced GTK interface described here uses Homebrew. |
 
 The Windows desktop setup includes private Python/GTK libraries and adds a
 **DNSProxy desktop** Start Menu shortcut. No separate Python or MSYS2
@@ -36,8 +36,10 @@ source archives accompany the installer. The matching
 and is not required to run the application. Verify downloads with the release's
 `SHA256SUMS`. Windows setup EXEs and Windows binaries are currently unsigned.
 
-On macOS, run `brew install gtk4 pygobject3` before opening **DNSProxy.app**.
-The Finder app includes its own resolver and GUI source. Starting with 4.15.1,
+On macOS, open **DNSProxy.app** for the native monitor in 4.16.0 or later.
+For the shared controls below, run `brew install gtk4 pygobject3` and
+open **Start-DNSProxy-GUI.command**. The app includes its own resolver.
+Starting with 4.15.1,
 both Mac release archives include a [signed, notarized app](MACOS.md#download-approval-and-signing).
 The launcher chooses a compatible Homebrew Python without changing the system
 Python or your global environment. The native CLI runs independently of

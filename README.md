@@ -84,10 +84,11 @@ portable ZIPs and CI artifacts.
 
 On **macOS 15 or later**, choose the **Intel** or **Apple Silicon** archive,
 [verify it against `SHA256SUMS`](docs/MACOS.md#download-and-start) and extract
-it into its own folder. Run **Start-DNSProxy.command** for a local resolver on
-port **5053**. Both architectures use Apple's system libcurl and run without
-Homebrew or Rosetta. For the optional monitor, install its
-[GTK runtime](docs/MACOS-GUI.md) and open **DNSProxy.app**.
+it into its own folder. From [4.16.0](docs/releases/4.16.0.md), open **DNSProxy.app**
+to start a local resolver on port **5300** or watch an existing one. The native
+monitor runs without Homebrew, Python or Rosetta. **Start-DNSProxy.command**
+still starts the console resolver on port **5053**. Only the optional
+[advanced GTK monitor](docs/MACOS-GUI.md) needs Homebrew packages.
 
 Starting with [4.15.1](docs/releases/4.15.1.md), the release app, resolver and
 service helper are signed with Developer ID and submitted together for Apple

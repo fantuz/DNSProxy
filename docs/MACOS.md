@@ -1,9 +1,8 @@
 # Native macOS builds
 
-Native archives from release 4.10.0 onward include an optional
-[Homebrew desktop interface](MACOS-GUI.md), with shared Python source and a Mac
-launcher. The native resolver and service helper do not require Homebrew.
-See the [4.10.0 release notes](releases/4.10.0.md). To build on your own Mac
+From 4.16.0 the [Finder monitor](MACOS-GUI.md), resolver and service helper
+run without Homebrew. The advanced GTK interface remains available as an
+option. To build on your own Mac
 instead of downloading, see [Install with Homebrew](#install-with-homebrew).
 
 DNSProxy uses the same C resolver on macOS, Linux and Windows. Native packages
@@ -35,8 +34,11 @@ Proceed when you see **Archive verified**. In the extracted folder, run
 
 **First launch.** Starting with 4.15.1, official Intel and Apple Silicon
 release downloads include a Developer ID signed and notarized **DNSProxy.app**.
-For the desktop monitor, install the [GTK runtime](MACOS-GUI.md), move
-the app to Applications and double-click it. If macOS cannot verify the
+Move the app to Applications and double-click it. From 4.16.0 the native
+monitor opens directly. Choose a local resolver on port 5300 or connect to
+an existing resolver's metrics on port 9090. For the 4.15.1 monitor or the
+optional advanced controls, install the [GTK runtime](MACOS-GUI.md).
+If macOS cannot verify the
 app, resolver or service helper, stop and [check the signatures and app
 ticket](#download-approval-and-signing).
 
@@ -88,12 +90,15 @@ dnsp-modern -l 127.0.0.1 -p 5053 --bootstrap-address 1.1.1.1
 
 The formula runs `scripts/build-macos.sh` at a release tag and a fixed commit, then
 installs the resolver, the service helper and **DNSProxy.app** into Homebrew's
-`libexec` directory. `dnsp-modern` is linked into your `PATH`. The desktop monitor
-is optional and uses Homebrew's GTK runtime:
+`libexec` directory. `dnsp-modern` is linked into your `PATH`. For a formula
+pinned to 4.16.0 or later, open the native monitor directly. The separate
+`dnsp-gui` command still launches GTK.
 
 ```sh
+open "$(brew --prefix dnsp-modern)/libexec/DNSProxy.app"
+# Only for dnsp-gui or the desktop app in older versions
 brew install gtk4 pygobject3
-open "$(brew --prefix dnsp-modern)/libexec/DNSProxy.app"   # or run: dnsp-gui
+dnsp-gui
 ```
 
 To keep the resolver running in the background, start it as a Homebrew service:
@@ -132,9 +137,9 @@ Match what you see. Each row assumes you verified the archive as described above
 | A warning about an older ad-hoc build or a separate `.command` launcher | macOS checks each downloaded item individually | For a verified item you trust, follow the [per-item approval steps](#download-and-start) |
 | **DNSProxy is damaged and can't be opened** | An incomplete or altered download, or a copy macOS refuses to run | Download again, verify the checksum, then run `codesign --verify --deep --strict --verbose=2 /Applications/DNSProxy.app`. If the check fails, discard the copy. If it passes, the files match their signature and the refusal comes from Gatekeeper policy: report it with the details below |
 | **You can't use this version of the application with this version of macOS**, or the Mac is not supported | macOS older than 15, or the archive for the other processor | Check **About This Mac** and use the matching archive. The packages require macOS 15 or newer |
-| **DNSProxy could not open the desktop monitor** | The desktop screen needs Homebrew's GTK runtime. The alert says whether Homebrew is missing or none of its Pythons can load GTK 4, and **Copy Command** copies `brew install gtk4 pygobject3` | Run the command in Terminal, then open the app again. **Start-DNSProxy.command** runs the resolver without Homebrew |
-| You installed with Homebrew and the app does not open | A Homebrew build is not quarantined, so Gatekeeper's first-launch alerts do not apply. The usual cause is the missing GTK runtime | Run `brew install gtk4 pygobject3`, then `dnsp-gui` in Terminal to see its output. From release 4.13.1, `dnsp-gui --diagnose` prints the report described below |
-| The app bounces in the Dock and quits without a message | Something failed after the launcher chose a Python | Run the launcher in Terminal to see its output, as shown below |
+| **DNSProxy could not open the desktop monitor** | The optional GTK launcher could not start Homebrew Python or load GTK 4 | For the advanced controls, use **Copy Command**, install the dependencies and retry. For native monitoring, open 4.16.0 or later from Finder without arguments |
+| The formula's `dnsp-gui` command fails | This command always starts GTK | Run `dnsp-gui --diagnose` and check the Python and GTK versions |
+| The native monitor quits on launch | Startup failed before the window opened | Confirm the release, architecture and signature. Run `/Applications/DNSProxy.app/Contents/MacOS/DNSProxy` in Terminal without arguments and report the error after removing private details |
 
 <a id="approving-a-verified-folder-at-once"></a>
 
@@ -142,7 +147,7 @@ Match what you see. Each row assumes you verified the archive as described above
 Removing it for the entire folder disables checks for every item. To inspect
 the attributes macOS recorded for a particular app, run `xattr -l DNSProxy.app`.
 
-**Collecting details for a report.** Run the launcher from Terminal. Inside the
+**Collecting GTK details for a report.** Run the launcher from Terminal. Inside the
 app it is `DNSProxy.app/Contents/Resources/gui/dnsp-gui-macos`. In the extracted
 folder it is `gui/dnsp-gui-macos`.
 
@@ -154,7 +159,7 @@ The report lists the macOS version and processor, whether the app is quarantined
 or running from a randomized Gatekeeper location, whether its signature seal
 verifies, the bundled resolver version, the Homebrew installation, and each
 Homebrew Python with the reason it could not load GTK 4. It contains file
-paths, which can include your user name. Add the exact alert wording and the macOS
+paths, which can include your user name. Redact them. Add the alert wording and the macOS
 version when you [open an issue](https://github.com/fantuz/DNSProxy/issues).
 
 ## Port 53 and system DNS
@@ -260,9 +265,9 @@ DNSSEC behaviour, automatic reloads and the optional Python update helper.
 
 The v4.11.1 archives provide `.command` launchers. Starting with v4.12.0, the
 archives also include **DNSProxy.app** for Finder. The app contains the desktop code and a copy of the
-resolver, so it can be moved to `~/Applications` on its own. The desktop screen
-uses the Homebrew GTK runtime. The console launcher works with the system
-libraries already on the Mac. [Desktop setup](MACOS-GUI.md)
+resolver, so it can be moved to `~/Applications` on its own. From 4.16.0,
+the regular Finder window uses SwiftUI and Charts. Only the advanced GTK
+monitor needs Homebrew. [Desktop setup](MACOS-GUI.md)
 
 From release 4.15.1, the Intel and Apple Silicon downloads each include
 three Developer ID signed components. Apple checks **DNSProxy.app**, the
@@ -293,7 +298,7 @@ for the signing status when available.
 
 **Interactive acceptance test.** On a clean Mac of each architecture,
 download the candidate in Safari, verify the checksum and extract it in
-Finder. With the desktop dependencies installed, open the app, start and
+Finder. Before installing any desktop dependencies, open the app, start and
 stop its bundled resolver, then reopen the app. Record the version, CPU
 architecture and any alert wording. CI checks LaunchServices startup and
 app signatures separately. This test exercises a real downloaded copy.
@@ -306,7 +311,8 @@ Install Apple's Command Line Tools (`xcode-select --install`), then run:
 bash scripts/build-macos.sh
 ```
 
-The release build retains `-O2`, explicitly selects the native architecture and
+The release build retains `-O2` for C and Objective-C, uses `swiftc -O` for
+the native window, explicitly selects the native architecture and
 uses the system linker's dead-code stripping. Independent compiler jobs run in
 batches of two. It does not use `-mcpu=native`, a newer Apple chip's instruction
 set, fast-math or link-time optimization. The resolver is a single C translation

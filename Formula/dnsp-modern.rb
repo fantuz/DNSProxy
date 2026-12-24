@@ -1,5 +1,5 @@
 class DnspModern < Formula
-  desc "DNS-over-HTTPS forwarding proxy with an optional GTK desktop monitor"
+  desc "DNS-over-HTTPS forwarding proxy with a desktop monitor"
   homepage "https://github.com/fantuz/DNSProxy"
   # Pinned to a published release. scripts/homebrew-pin.py rewrites these three lines.
   url "https://github.com/fantuz/DNSProxy.git",
@@ -52,11 +52,11 @@ class DnspModern < Formula
         brew services start dnsp-modern
 
       This copy was built on your Mac, so macOS does not hold it for first-launch
-      approval. The desktop monitor is optional and needs Homebrew's GTK runtime:
-        brew install gtk4 pygobject3
-      Open it from Finder with:
+      approval. Starting with 4.16.0, open the native monitor directly:
         open "#{opt_libexec}/DNSProxy.app"
-      or from a terminal with dnsp-gui.
+      For the advanced GTK monitor or a formula still pinned below 4.16.0:
+        brew install gtk4 pygobject3
+        dnsp-gui
     EOS
   end
 

@@ -1,6 +1,7 @@
-// Finder entry point for the shared GTK desktop. Resolve everything from the
+// Optional adapter for the shared GTK desktop. Resolve everything from the
 // bundle so moving it, including Gatekeeper translocation, preserves its paths.
 #import <AppKit/AppKit.h>
+#include "desktop-main.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,7 +54,7 @@ static int launcherFailure(int status, NSString *diagnostics, NSString *launcher
     return launchError(detail, command);
 }
 
-int main(int argc, char *argv[]) {
+int dnsp_gtk_main(int argc, char *argv[]) {
     @autoreleasepool {
         NSBundle *bundle = NSBundle.mainBundle;
         NSURL *gui = [bundle.resourceURL URLByAppendingPathComponent:@"gui" isDirectory:YES];

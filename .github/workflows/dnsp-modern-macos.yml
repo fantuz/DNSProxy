@@ -70,6 +70,13 @@ jobs:
             exit 1
           fi
           "$portable/dnsp-modern" --version
+      - name: Open the native monitor and test resolver ownership before installing GTK
+        run: |
+          app="$RUNNER_TEMP/DNSProxy portable bundle/DNSProxy.app"
+          bash scripts/test-native-macos.sh "$app"
+          python3 tests/test_macos.py MacOSTests.test_native_window_without_homebrew -v
+        env:
+          DNSP_TEST_BINARY: ${{ runner.temp }}/DNSProxy portable bundle/dnsp-modern
       - name: Install protocol fixtures and configure loopback test addresses
         run: |
           python3 -m pip install -r ci/requirements-http2.txt

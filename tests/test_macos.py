@@ -31,6 +31,32 @@ class MacOSTests(unittest.TestCase):
                 self.assertEqual(len(minimums), 1, load_commands)
                 self.assertEqual(tuple(int(part) for part in minimums[0].split('.'))[:2], (15, 0))
 
+    def test_native_window_without_homebrew(self):
+        root = Path(os.environ['DNSP_TEST_BINARY']).resolve().parent
+        app = root / 'DNSProxy.app'
+        launcher = app / 'Contents/MacOS/DNSProxy'
+        probe = Path(__file__).with_name('check_macos_window.swift')
+        env = dict(os.environ, PATH='/usr/bin:/bin:/usr/sbin:/sbin')
+        help_text = subprocess.check_output([launcher, '--help'], env=env, text=True, timeout=15)
+        self.assertIn('No Homebrew', help_text)
+        with tempfile.TemporaryDirectory() as work:
+            check = Path(work) / 'check-window'
+            subprocess.run(['xcrun', 'swiftc', '-swift-version', '5', probe, '-o', check],
+                           check=True, timeout=90)
+            with subprocess.Popen([launcher], cwd=work, env=env) as process:
+                try:
+                    subprocess.run([check, str(process.pid), launcher], check=True, timeout=30)
+                    self.assertIsNone(process.poll())
+                finally:
+                    if process.poll() is None:
+                        process.terminate()
+                        try:
+                            process.wait(timeout=8)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            raise
+        subprocess.run(['codesign', '--verify', '--deep', '--strict', app], check=True)
+
     def test_moved_finder_app_starts_through_launch_services(self):
         root = Path(os.environ['DNSP_TEST_BINARY']).resolve().parent
         with tempfile.TemporaryDirectory(prefix='DNSProxy moved app ') as temp:
@@ -46,7 +72,7 @@ class MacOSTests(unittest.TestCase):
             # prints its own help after the native launcher locates the bundled code.
             out, err = Path(temp) / 'stdout', Path(temp) / 'stderr'
             subprocess.run(['/usr/bin/open', '-n', '-W', '--stdout', str(out), '--stderr', str(err),
-                            str(app), '--args', '--help'], check=True, timeout=45)
+                            str(app), '--args', '--gtk', '--help'], check=True, timeout=45)
             self.assertIn('--metrics-port', out.read_text(), err.read_text() if err.exists() else '')
             subprocess.run(verify_app, check=True)
             # A substituted resource must invalidate the bundle seal.

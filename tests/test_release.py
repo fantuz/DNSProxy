@@ -105,6 +105,19 @@ class ReleaseNoteTests(unittest.TestCase):
         release = {"tag_name": tag, "assets": [{"name": name} for name in names], "body": guide}
         self.assertEqual(self.module.refresh(release, self.project), guide)
 
+    def test_native_monitor_downloads_and_historical_gtk_instructions(self):
+        block, names = self.module.downloads("4.16.0", self.project)
+        self.assertIn("native monitor without Homebrew", block)
+        self.assertNotIn("brew install", block)
+        self.assertIn("advanced GTK monitor", block)
+        guide = self.module.render("4.16.0", self.project, names, "v4.15.1-modern")
+        self.assertIn("/compare/v4.15.1-modern...v4.16.0-modern", guide)
+        self.assertIn("/blob/v4.16.0-modern/docs/MACOS-GUI.md", guide)
+        self.assertEqual(guide.count("/releases/download/"), len(names))
+        release = {"tag_name": "v4.16.0-modern", "assets": [{"name": n} for n in names],
+                   "body": guide}
+        self.assertEqual(self.module.refresh(release, self.project), guide)
+
     def note_fixture(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

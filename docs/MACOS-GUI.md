@@ -1,16 +1,42 @@
 # DNSProxy desktop GUI on macOS
 
-The shared GTK 4 interface runs on Intel and Apple Silicon Macs. Native macOS
-archives from release 4.10.0 onward include its Python modules under `gui/`
-and an optional `Start-DNSProxy-GUI.command` launcher. The C resolver and its service helper
-still link only to macOS system libraries; the console launcher and launchd
-service do not require Homebrew, Python or GTK.
+## Open the native monitor
 
-Since 4.12.0, native archives also include **DNSProxy.app**, a Finder entry point for the
-same monitor. Both the Python modules and the native resolver are inside the
-app. GTK and PyGObject come from the Mac’s Homebrew installation.
+Starting with 4.16.0, **DNSProxy.app** runs on Intel and Apple Silicon
+with macOS 15 or later, using SwiftUI and Charts. [Verify and extract the
+matching archive](MACOS.md#download-and-start), move **DNSProxy.app** to
+Applications and double-click it. No Homebrew, Python, administrator prompt
+or system DNS change is required for the native monitor.
+
+| Goal | Action | What happens on close |
+| --- | --- | --- |
+| Try the bundled resolver | Choose **Start resolver** (⌘R). Defaults are DNS on `127.0.0.1:5300`, metrics on `127.0.0.1:9090`, 256 cache entries and Cloudflare over HTTPS. | Stops the child process the window started |
+| Watch an existing resolver | Enter its metrics port and choose **Connect to existing resolver** (⌘K). Only that port is used. | Disconnects without stopping the service |
+| Inspect filtering or more diagnostics | Open the optional GTK window (⇧⌘A) after installing the packages below. | The separate GTK window manages its own session |
+
+Use ⌘. to stop or disconnect before editing. DNS and metrics need distinct
+ports in the range 1024–65535. A hostname change clears the previous bootstrap
+IP. Supply the correct IP for that provider to avoid a system lookup of the
+upstream hostname. Leave it blank for a numeric HTTPS host. Use an HTTPS URL
+without credentials, query parameters, percent escapes or a fragment. The
+resolver receives the endpoint as a command-line argument, so keep private
+tokens out of the path too.
+
+Starting the resolver does not route your Mac's traffic through it. To send
+a test question to your chosen provider, run `dig @127.0.0.1 -p 5300 example.com A`.
+For the separate console launcher (DNS port 5053), connect to its metrics
+port 9090 instead of starting a second resolver with that port.
+
+The window shows queries, cache hits, cache entries, upstream requests,
+upstream failures and in-flight queries. A graph shows the last 60 query-rate
+intervals after two valid readings. Only aggregate counters are displayed.
+An unavailable listener clears stale values and the monitor retries. If a
+new resolver exits, check both ports or connect to the running instance.
 
 ## Install the desktop dependencies
+
+Only the advanced [shared GTK interface](DESKTOP-GUI.md) requires this step.
+It is also the standard desktop for versions before 4.16.0.
 
 Install Homebrew, then run:
 
@@ -25,15 +51,19 @@ the complete archive. Keep `gui/`, `dnsp-modern` and
 `Start-DNSProxy-GUI.command` together. The archive's
 own checksum manifest covers every included source module and launcher.
 
-With v4.12.0 and later, move **DNSProxy.app** to Applications or
-`~/Applications` and double-click it. From 4.15.1, both official Mac release
+In 4.16.0 and later, select the advanced controls in **DNSProxy.app** or run
+`open -n /Applications/DNSProxy.app --args --gtk`. The GTK monitor has its
+own session. To observe the native resolver, connect to the same metrics
+port. Existing GTK arguments such as `--demo` still choose GTK directly.
+Use `--gtk --help` for the full GTK options. Versions 4.12.0 through 4.15.1
+open GTK directly from Finder. From 4.15.1, both official Mac release
 archives include a Developer ID signed app with a stapled Apple notarization
 ticket. If macOS cannot verify that app, stop and
 [check the signature and ticket](MACOS.md#download-approval-and-signing).
 
 Earlier releases and ordinary CI builds lack Apple notarization. See
 [first launch](MACOS.md#download-and-start) for those builds and scripts.
-With earlier desktop archives, double-click **Start-DNSProxy-GUI.command**, or run
+With any desktop archive, double-click **Start-DNSProxy-GUI.command**, or run
 it in Terminal:
 
 ```sh
@@ -55,6 +85,8 @@ as unavailable because the native clock conversion cannot be verified. Traffic,
 resident memory and process controls remain available.
 
 ## Use the local resolver or connect to a service
+
+The following controls belong to the advanced GTK interface.
 
 Use **Resolver options…** and **Start resolver** to run a resolver owned by
 that GUI window. The bundled executable is selected automatically.
@@ -115,7 +147,10 @@ the C binaries' system-library dependencies, extracts the archive and verifies
 its checksum manifest. After installing Homebrew GTK, it tests the packaged
 launcher, native process adapters and real GTK interface against the bundled
 resolver. CLI, launchd and protocol tests follow using the same extracted
-executables. GTK scenarios use separate processes to satisfy AppKit's
+executables. Before installing GTK, CI verifies the native window and
+bundle signature with a system-only PATH. Run `bash scripts/test-native-macos.sh`
+after building to exercise the real bundled resolver, observer disconnect,
+port conflict and shutdown without changing system DNS. GTK scenarios use separate processes to satisfy AppKit's
 application-lifetime requirements.
 
 The workflow preserves screenshots, test results and Homebrew package versions
