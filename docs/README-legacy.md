@@ -43,7 +43,7 @@ The protocol of choice became _HTTP_ in its most secure implementation "HTTPS".
 By testing within different scenarios, I came up with a first definition of a
 pseudo-protocol around 2009/2010. Back then, I could not imagine that this
 humble *invention* would one day result in a collaboration with the IETF board
-(Internet Engineering Task Force) towards the developement and publication of
+(Internet Engineering Task Force) towards the development and publication of
 standard state-of-the-art and new protocol. The "DNS-over-HTTPS" was officially
 born in late 2018, defined by RFC-8484 (https://tools.ietf.org/html/rfc8484).
 
@@ -65,7 +65,7 @@ DNSProxy software did support different flavours of DoH formats, being:
  - **application/dns+json    [RFC-8427]**: JSON format, legacy - DO NOT USE
  - **application/dns         [RFC-4027]**: text/data format - DO NOT USE
 
-Developement of support for QUIC protocol (codename h3 or HTTP/3) is now in a
+Development of support for QUIC protocol (codename h3 or HTTP/3) is now in a
 work-in-progress state.
 
 ### How does it work ?
@@ -89,7 +89,7 @@ schema, supported by different helper functions as:
  - blacklisting module
  - b64 module, checksum and dump modules
 
-DNSProxy leverage the fancyness in using strong standards as HTTP, DNS, TLS.
+DNSProxy leverages the fanciness in using strong standards as HTTP, DNS, TLS.
 Debugging is easy and only requires standard tools (strace, gdb, valgrind, ..).
 Hooks in the code, symbols, self-explanatory logging and comments. Software
 documentation is kept up-to-date for the benefit of community and every new
@@ -159,7 +159,7 @@ legacy components will not be accepted.
 - **dnsp** offered a feature (based on FOLLOWLOCATION) to issue subsequent
   requests enabling browser cache preemption for the benefit of user experience.
 - **dnsp** offered a feature to shorten DNS A answers to a minimal working set.
-  This feature has not yet beed ported to _dnsp-h2_.
+  This feature has not yet been ported to _dnsp-h2_.
 
 This software is OSS, TOR-friendly and requires minimal resources. Enjoy !
 
@@ -191,10 +191,10 @@ Tested: CloudFlare, Google Cloud Platform, NGINX, Apache, SQUID, polipo, REDIS.
 
 ### Proxifying your proxy
 **DNSProxy may be configured to pass-through an additional chain of proxies**
-for debug, access control or caching reasons. Useful if you are behing an
+for debug, access control or caching reasons. Useful if you are behind an
 enterprise-proxy, a locked-down country, or faulty TOR network. You name it.
 
-Important to note that a semi-obsure cache is often availaible "in the network"
+Important to note that a semi-obscure cache is often available "in the network"
 (see previous section) therefore there is no impellent need for a local cache
 (eventually, for perf and speed). To complexify the picture - HTTP/2 (TLS) makes
 it rather uneasy to share cache.
@@ -226,10 +226,10 @@ But first, some pre-flight checks.
 
 ### Pre-requisites check, build and install
 Build is easy on Linux, Mac, UNIX and even Windows; DNSProxy is based on common
-dependancies as: libCURL C library, pthread, SSL/TLS. A recent version of 
+dependencies as: libCURL C library, pthread, SSL/TLS. A recent version of 
 nghttp2 is needed to leverage HTTP/2 CURL capabilities.
 
-To fullfill requirements on a Linux OS, install the following packages:
+To fulfill requirements on a Linux OS, install the following packages:
 ```bash
 sudo apt-get install libcurl4-openssl-dev curl libsslcommon2-dev libssl-dev \
 ca-certs brotli gnutls-bin openssl libtlsh-dev
@@ -451,9 +451,9 @@ WHAT: 229d9b40 - 41**** ?host=facebook.com.&type=A
 ```
 ![alt text](https://raw.githubusercontent.com/fantuz/DNSProxy/master/capture.jpg)
 
-Example capture shows the correspondance between size of messages across the
+Example capture shows the correspondence between size of messages across the
 different phases, up to the final reply to the client. Raw DNS packets have been
-built with valid logic structure. A client will correclty interpret responses.
+built with valid logic structure. A client will correctly interpret responses.
 ```
 max@trinity:~/DNSProxy$ sudo ./dnsp-h2 -s https://php-dns.appspot.com/ -C -v
  *** verbose CURL ON
@@ -613,7 +613,7 @@ Request should end with bits _0D0A_ (HEX is easy to read with xxd):
 * better debug, Makefile, debug symbols for GDB
 * multiple requests are issues in parallel against different DoH providers
 * supporting multiple levels of subdomains, CNAME, mixed object responses
-* updated dependecies of OK and B64 libraries
+* updated dependencies of OK and B64 libraries
 #### Version 3.0 - August 2020:
 * fixed TCP listener issue with binding on other interfaces
 * implement correct calculation of encapsulation overhead for TCP/DNS messages
@@ -875,7 +875,7 @@ Cache-Control: stale-if-error=<seconds>
 MIT license, all rights included.
 
 ## Disclaimer
-__IF ANONIMITY IS A CONCERN__
+__IF ANONYMITY IS A CONCERN__
 DNSProxy is lazily tunneling DNS into HTTPS using curllib and nghttp2. Such
 encapsulation **do avoid leakage** of DNS queries. Using DNS-over-HTTPS results
 in impossibility to eavesdrop or spoof DNS traffic between client and final DoH
@@ -884,7 +884,7 @@ provider, given the additional security layer provided by HTTP/2.
 __IF SPEED IS A CONCERN__
 Performances of underlying sys-calls lies outside of the scope of DNSProxy.
 Long testing has been carried on, sufficiently to say the software triggers no
-intentional flaws, no express leakage, only a lot of verbosity, unnecessarly
+intentional flaws, no express leakage, only a lot of verbosity, unnecessarily
 parallel logic, legacy support for pre-standard DoH and sub-optimal routines.
 
 **Do not forget to set 127.0.0.1 as your unique system resolver** via
