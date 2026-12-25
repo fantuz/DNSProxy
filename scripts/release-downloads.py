@@ -63,8 +63,11 @@ def downloads(version, repository, *, macos=True, windows_arm64=True, gui=True,
         links = [asset(label, f"dnsp-modern-{version}-macos-{arch}.tar.gz")
                  for label, arch in (("Apple Silicon TAR.GZ", "arm64"), ("Intel TAR.GZ", "x86_64"))]
         lines.extend(["**macOS 15 or later** · " + " · ".join(links), ""])
+        # Keep the original launcher instructions when refreshing older releases.
+        launcher = ("DNSProxy.app" if tuple(map(int, version.split("."))) >= (4, 15, 1)
+                    else "Start-DNSProxy-GUI.command")
         monitor = ("For the monitor, install the runtime with `brew install gtk4 pygobject3` and open "
-                   "**Start-DNSProxy-GUI.command**. " if windows_gui else "")
+                   f"**{launcher}**. " if windows_gui else "")
         lines.extend(["Verify the archive before extracting it. **Start-DNSProxy.command** starts the "
                       f"resolver on local port 5053. {monitor}The [macOS guide]({docs}/docs/MACOS.md"
                       "#download-and-start) covers verification, first launch and system DNS.", ""])

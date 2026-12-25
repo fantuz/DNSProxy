@@ -41,7 +41,7 @@ multi interface, TLS verification, and opportunistic HTTP/2 multiplexing.
 
 <p align="center">
   <a href="docs/MACOS.md#download-and-start">Verify the Mac download</a> ·
-  <a href="https://support.apple.com/en-us/102445#openanyway">Apple’s Open Anyway steps</a> ·
+  <a href="docs/MACOS.md#download-approval-and-signing">Check the Mac signature and ticket</a> ·
   <a href="https://support.apple.com/en-us/102445">Full Apple guide</a>
 </p>
 
@@ -82,17 +82,19 @@ and Start Menu entries, with optional configurable Windows service registration.
 The Windows guide distinguishes resolver/service setup, bundled desktop setup,
 portable ZIPs and CI artifacts.
 
-**macOS 15+:** choose the **Intel** or **Apple Silicon** archive in the download
-table, extract it into its own folder and run **Start-DNSProxy.command**. Both
-architectures run natively using Apple's system libcurl; no Homebrew or Rosetta
-is required. The launcher uses local port **5053**. See the macOS guide for port
-53, launchd service installation, reversible DNS setup and download approval.
-The downloads have no Apple Developer ID or notarization. After you verify the
-archive and try opening it once, an unidentified-developer alert can be
-approved for that item in **System Settings → Privacy & Security → Open Anyway
-→ Open**. Managed Macs may require administrator approval.
-[Verify a Mac download and open it](docs/MACOS.md#download-and-start)
-To avoid the approval, [build it with Homebrew](docs/MACOS.md#install-with-homebrew):
+On **macOS 15 or later**, choose the **Intel** or **Apple Silicon** archive,
+[verify it against `SHA256SUMS`](docs/MACOS.md#download-and-start) and extract
+it into its own folder. Run **Start-DNSProxy.command** for a local resolver on
+port **5053**. Both architectures use Apple's system libcurl and run without
+Homebrew or Rosetta. For the optional monitor, install its
+[GTK runtime](docs/MACOS-GUI.md) and open **DNSProxy.app**.
+
+Starting with [4.15.1](docs/releases/4.15.1.md), the release app, resolver and
+service helper are signed with Developer ID and submitted together for Apple
+notarization. The app carries a stapled ticket. See the [Mac guide](docs/MACOS.md#download-approval-and-signing)
+for verification, earlier releases and local builds.
+
+To [build with Homebrew](docs/MACOS.md#install-with-homebrew), run
 `brew tap fantuz/dnsproxy https://github.com/fantuz/DNSProxy` and
 `brew install fantuz/dnsproxy/dnsp-modern`. The tap may lag behind the latest download while a new formula pin is tested. [Check the version Homebrew offers](docs/MACOS.md#install-with-homebrew).
 
@@ -668,9 +670,10 @@ dependency on the graphical interface.
 
 ![Linux GUI with real local CI query activity and separated panels](docs/images/linux-gui-poc-live-activity.png)
 
-The screenshot records the Linux monitor in release 4.9.0, using real local DNS
-queries in CI. The shared desktop guide describes the current interface.
-The following source example displays explicitly labelled synthetic data:
+The Linux monitor above shows local DNS traffic during an automated test.
+**Preferences → Appearance** switches between Dark, Light and System.
+See the [Linux preview](docs/LINUX-GUI.md#preview) for the Light theme and
+startup options. To try the monitor with synthetic data, run
 
 ```sh
 sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-4.0
@@ -783,9 +786,11 @@ the same C resolver. Both architectures are available from v4.5.0 onward;
 resolver/service and bundled desktop setup EXEs are available from v4.10.0 onward. See the
 [Windows guide](docs/WINDOWS.md) for architecture selection, launch and DNS setup.
 
-Set the next version in `VERSION` and merge to `master` to publish once the
-Linux package matrix, sanitizer job, native Windows/macOS tests and both
-Windows desktop installer acceptance jobs pass.
+Merging a new `VERSION` into protected `master` starts a release build.
+Publication requires the Linux package matrix, sanitizers, native Windows
+and macOS tests, Windows desktop installer checks and container checks to pass.
+A maintainer must approve the [Apple signing job](docs/APPLE-SIGNING.md).
+Both Mac archives must pass notarization and verification before publication.
 The publishing workflow requires eight Linux daemon packages, four architecture-independent
 GUI packages, two Windows ZIPs, two service setup EXEs, two desktop setup EXEs,
 two matching desktop-runtime source ZIPs and two macOS archives,

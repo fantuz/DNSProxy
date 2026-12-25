@@ -1,5 +1,6 @@
-"""Real loopback HTTPS downloads; failed updates leave the installed file intact."""
+"""Response validation and loopback HTTPS downloads preserve installed rules on failure."""
 from contextlib import redirect_stderr, redirect_stdout
+from email.message import Message
 import hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import importlib.util
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -21,6 +23,59 @@ BASE = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location('blocklist_updater', BASE/'scripts/update-blocklist.py')
 UPDATER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(UPDATER)
+
+
+class ResponseValidationTests(unittest.TestCase):
+    body = b'ads.example\n'
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix='dnsp-response-')
+        self.addCleanup(directory.cleanup)
+        self.target = Path(directory.name)/'installed.txt'
+        self.target.write_bytes(b'original.example\n')
+
+    def download(self, headers, digest=None, limit=len(body)):
+        args = SimpleNamespace(url='https://feed.example/list', output=self.target, ca_file=None,
+                               binary=BINARY, sha256=digest, max_bytes=limit)
+        response = io.BytesIO(self.body)
+        response.geturl = lambda: args.url
+        response.status = 200
+        response.headers = Message()
+        response.headers['Content-Type'] = 'text/plain'
+        for name, value in headers:
+            response.headers[name] = value
+        outcome = subprocess.CompletedProcess([], 0, 'blocklist_entries=1 ', '')
+        with patch.object(UPDATER, 'build_opener') as opener, \
+                patch.object(UPDATER.subprocess, 'run', return_value=outcome) as validator, \
+                redirect_stdout(io.StringIO()):
+            opener.return_value.open.return_value = response
+            try:
+                UPDATER.update(args)
+            except ValueError:
+                validator.assert_not_called()
+                self.assertEqual(self.target.read_bytes(), b'original.example\n')
+                self.assertEqual(list(self.target.parent.glob('.installed.txt.*')), [])
+                raise
+            validator.assert_called_once()
+            self.assertEqual(self.target.read_bytes(), self.body)
+
+    def test_invalid_or_ambiguous_lengths_stop_before_validation(self):
+        length = ('Content-Length', str(len(self.body)))
+        for headers in ([length, length], [length, ('Transfer-Encoding', 'chunked')],
+                        [('Content-Length', 'unknown')], [('Content-Length', '-1')]):
+            with self.subTest(headers=headers), self.assertRaisesRegex(ValueError, 'Invalid or ambiguous'):
+                self.download(headers)
+
+    def test_checksum_and_byte_limit_with_and_without_declared_length(self):
+        digest = hashlib.sha256(self.body).hexdigest()
+        for headers in ([], [('Content-Length', str(len(self.body)))]):
+            with self.subTest(headers=headers):
+                with self.assertRaisesRegex(ValueError, 'byte limit'):
+                    self.download(headers, limit=len(self.body) - 1)
+                with self.assertRaisesRegex(ValueError, 'SHA256 mismatch'):
+                    self.download(headers, digest='0'*64)
+                self.download(headers, digest=digest.upper())
+                self.target.write_bytes(b'original.example\n')
 
 
 class Feed(BaseHTTPRequestHandler):

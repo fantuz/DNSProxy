@@ -1,0 +1,90 @@
+name: DNSProxy macOS signing pilot
+
+"on":
+  pull_request:
+    paths:
+      - .github/workflows/dnsp-apple.yml
+      - .github/workflows/dnsp-modern.yml
+      - scripts/stage-apple-release.sh
+      - scripts/apple-keychain.sh
+      - scripts/notarize-macos.sh
+      - tests/test_notarize_macos.sh
+  workflow_dispatch:
+    inputs:
+      architecture:
+        description: Native package
+        type: choice
+        options: [x86_64, arm64]
+        required: true
+      mode:
+        description: Verify signing alone or submit to Apple and staple the ticket
+        type: choice
+        options: [sign, notarize]
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    name: Offline signing checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          bash -n scripts/apple-keychain.sh
+          bash -n scripts/stage-apple-release.sh
+          bash -n scripts/notarize-macos.sh
+          bash tests/test_notarize_macos.sh
+
+  candidate:
+    name: Developer ID / ${{ inputs.architecture }} / ${{ inputs.mode }}
+    needs: offline
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'fantuz/DNSProxy' &&
+      github.ref == 'refs/heads/master' && github.ref_protected &&
+      (inputs.architecture == 'x86_64' || inputs.architecture == 'arm64') &&
+      (inputs.mode == 'sign' || inputs.mode == 'notarize')
+    environment: apple-signing
+    runs-on: ${{ inputs.architecture == 'x86_64' && 'macos-15-intel' || (github.run_attempt == '2' && 'macos-15' || 'macos-26') }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Build the approved revision without signing credentials
+        env:
+          EXPECTED_ARCH: ${{ inputs.architecture }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          bash scripts/build-macos.sh
+          "dist/macos-$EXPECTED_ARCH/dnsp-modern" --version
+          codesign --verify --deep --strict "dist/macos-$EXPECTED_ARCH/DNSProxy.app"
+      - name: Sign and check the extracted package
+        env:
+          DNSP_APPLE_MODE: ${{ inputs.mode }}
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_SIGN_ID: ${{ secrets.APPLE_SIGN_ID }}
+          APPLE_API_ISSUER: ${{ inputs.mode == 'notarize' && secrets.APPLE_API_ISSUER || '' }}
+          APPLE_API_KEY_ID: ${{ inputs.mode == 'notarize' && secrets.APPLE_API_KEY_ID || '' }}
+          APPLE_API_KEY_P8: ${{ inputs.mode == 'notarize' && secrets.APPLE_API_KEY_P8 || '' }}
+        run: bash scripts/apple-keychain.sh
+      - name: Keep the pilot separate from release assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apple-candidate-${{ inputs.mode }}-${{ inputs.architecture }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            signed/*.tar.gz
+            signed/*.tar.gz.sha256
+            signed/notarization-*.json
+          if-no-files-found: error
+          retention-days: 7

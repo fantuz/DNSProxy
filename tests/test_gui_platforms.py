@@ -3,8 +3,10 @@
 from dataclasses import replace
 import ctypes
 import hashlib
+from io import BytesIO
 import os
 from pathlib import Path
+import re
 import struct
 import tempfile
 import subprocess
@@ -12,7 +14,7 @@ import sys
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 GUI_SOURCE = Path(
@@ -23,7 +25,74 @@ import monitor  # noqa: E402
 import platform_monitor as native  # noqa: E402
 
 
+def _stop_native_child(child):
+    if child.poll() is None:
+        child.terminate()
+        try:
+            child.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait(timeout=5)
+
+
+def _inspection_failure(child, reason):
+    # Preserve the original exit status, then stop a timed-out child before
+    # reading its pipe. Free-form messages can contain paths, URLs and names.
+    status = child.poll()
+    _stop_native_child(child)
+    data = child.stderr.read(4096)
+    excerpt = "[redacted]" if data else "[empty]"
+    for line in reversed(data.splitlines()):
+        if line.startswith((b"level=error event=", b"level=info event=listening ")):
+            fields = [
+                field
+                for field in line.split(b" message=", 1)[0].split()
+                if re.fullmatch(
+                    rb"event=[a-z_]{1,40}|role=(?:dns_udp|dns_tcp|metrics)|"
+                    rb"(?:port|errno|error|code)=-?[0-9]{1,10}",
+                    field,
+                )
+            ]
+            if fields:
+                excerpt = b" ".join(fields)[:160].decode("ascii")
+                break
+    return (
+        "Native process inspection did not become available "
+        f"(exit={status}, {reason}, stderr={excerpt})"
+    )
+
+
 class NativeParsingTests(unittest.TestCase):
+    def test_early_exit_reports_listener_error_without_private_stderr(self):
+        data = (
+            b"level=error event=listener_failed role=dns_tcp port=5300 errno=10048 "
+            b"message=https://secret@example.test/?token=private\x1b\r\n"
+            b"::warning::untrusted\xff" + b"x" * 5000
+        )
+        child = Mock(stderr=BytesIO(data))
+        child.poll.return_value = 1
+        message = _inspection_failure(child, "Process exited during inspection")
+        child.terminate.assert_not_called()
+        self.assertEqual(child.stderr.tell(), 4096)
+        self.assertEqual(
+            message,
+            "Native process inspection did not become available "
+            "(exit=1, Process exited during inspection, stderr=event=listener_failed "
+            "role=dns_tcp port=5300 errno=10048)",
+        )
+
+    def test_inspection_timeout_stops_child_and_hides_listener_address(self):
+        data = b"level=info event=listening address=192.0.2.1 port=5300\n"
+        child = Mock(stderr=BytesIO(data))
+        child.poll.return_value = None
+        child.wait.side_effect = [subprocess.TimeoutExpired("dnsp-modern", 5), -9]
+        message = _inspection_failure(child, "No sample")
+        child.terminate.assert_called_once_with()
+        child.kill.assert_called_once_with()
+        self.assertTrue(
+            message.endswith("exit=None, No sample, stderr=event=listening port=5300)")
+        )
+
     def test_exiting_during_native_inspection_reaps_its_helper(self):
         def source_inventory():
             return {
@@ -306,10 +375,7 @@ class NativeProcessTests(unittest.TestCase):
                     reason = f"{type(error).__name__}: {error}"
                 time.sleep(0.1)
             else:
-                self.fail(
-                    "Native process inspection did not become available "
-                    f"(exit={child.poll()}, {reason})"
-                )
+                self.fail(_inspection_failure(child, reason))
             self.assertEqual(process.pid, child.pid)
             self.assertGreater(process.start_ticks, 0)
             self.assertGreater(process.memory_bytes, 0)
@@ -322,9 +388,10 @@ class NativeProcessTests(unittest.TestCase):
             self.assertIn(status.load, ("loaded", "not-found", "unavailable"))
             self.assertNotIn("Systemd", status.describe())
         finally:
-            child.terminate()
-            child.wait(timeout=5)
-            child.stderr.close()
+            try:
+                _stop_native_child(child)
+            finally:
+                child.stderr.close()
 
 
 if __name__ == "__main__":

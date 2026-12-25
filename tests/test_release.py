@@ -86,6 +86,25 @@ class ReleaseNoteTests(unittest.TestCase):
             with self.subTest(path=path.name):
                 self.module.render(path.stem, self.project)
 
+    def test_notarized_mac_downloads_and_historical_launcher(self):
+        version = "4.15.1"
+        tag = f"v{version}-modern"
+        block, names = self.module.downloads(version, self.project)
+        self.assertIn("**DNSProxy.app**", block)
+        self.assertIn("brew install gtk4 pygobject3", block)
+        self.assertNotIn("Start-DNSProxy-GUI.command", block)
+        self.assertIn("Start-DNSProxy-GUI.command", self.notes)
+        guide = self.module.render(version, self.project, names, self.tag)
+        self.assertTrue(guide.startswith(f"## DNSProxy Modern {version}\n"))
+        self.assertIn(f"/compare/{self.tag}...{tag}", guide)
+        self.assertIn(f"/blob/{tag}/docs/MACOS.md#download-approval-and-signing", guide)
+        self.assertIn("stapled", guide)
+        for arch in ("arm64", "x86_64"):
+            url = f"/releases/download/{tag}/dnsp-modern-{version}-macos-{arch}.tar.gz"
+            self.assertEqual(guide.count(url), 1)
+        release = {"tag_name": tag, "assets": [{"name": name} for name in names], "body": guide}
+        self.assertEqual(self.module.refresh(release, self.project), guide)
+
     def note_fixture(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

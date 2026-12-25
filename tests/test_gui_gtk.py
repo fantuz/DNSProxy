@@ -314,6 +314,25 @@ class GuiTests(unittest.TestCase):
                 callback(chooser, self.Gtk.ResponseType.CANCEL)
             self.assertIsNone(self.window.export_dialog)
 
+    def assert_actions_clear_status(self):
+        strip = self.window.action_strip
+        ok, status = self.window.launch_status.compute_bounds(strip)
+        self.assertTrue(ok)
+        for button in (
+            self.window.pause,
+            self.window.refresh,
+            self.window.options_button,
+            self.window.start_button,
+            self.window.stop_button,
+        ):
+            with self.subTest(button=button.get_label()):
+                ok, bounds = button.compute_bounds(strip)
+                self.assertTrue(ok)
+                self.assertGreater(bounds.get_height(), 0)
+                self.assertLessEqual(
+                    bounds.get_y() + bounds.get_height(), status.get_y()
+                )
+
     def test_time_axis_gaps_and_balanced_panels(self):
         self.window.pause.set_active(True)
         self.wait_for(lambda: not self.window.busy)
@@ -332,6 +351,7 @@ class GuiTests(unittest.TestCase):
         for width, height in ((1120, 920), (800, 680)):
             self.window.set_default_size(width, height)
             self.pump(0.3)
+            self.assert_actions_clear_status()
             self.assertTrue(self.window.notebook.get_scrollable())
             if width == 800:
                 self.assertLessEqual(self.window.get_width(), 810)
@@ -379,6 +399,7 @@ class GuiTests(unittest.TestCase):
         for page in (0, 3, self.window.notebook.get_n_pages() - 1):
             self.window.notebook.set_current_page(page)
             self.pump(0.1)
+            self.assert_actions_clear_status()
             self.assertLessEqual(self.window.get_width(), 810)
             for control in (self.window.start_button, self.window.stop_button):
                 self.assertTrue(control.get_mapped())

@@ -208,7 +208,7 @@ def build_application(options):
                 row_spacing=4,
                 selection_mode=Gtk.SelectionMode.NONE,
                 activate_on_single_click=False,
-                halign=Gtk.Align.START,
+                halign=Gtk.Align.FILL,
             )
             self.action_strip.append(command_groups)
             monitoring_commands, resolver_commands = (
@@ -557,17 +557,13 @@ def build_application(options):
             self.tick_id = GLib.timeout_add(50, self.tick)
 
         def add_command_group(self, flow, title):
-            group = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-            group.append(self.label(title, "dim-label"))
-            commands = Gtk.FlowBox(
-                min_children_per_line=1,
-                max_children_per_line=3,
-                column_spacing=6,
-                row_spacing=2,
-                selection_mode=Gtk.SelectionMode.NONE,
-                activate_on_single_click=False,
-                halign=Gtk.Align.START,
+            # Wrap the two groups as units. Nested FlowBoxes can request the
+            # height of one row and then stack buttons over the status text.
+            group = Gtk.Box(
+                orientation=Gtk.Orientation.VERTICAL, spacing=4, halign=Gtk.Align.START
             )
+            group.append(self.label(title, "dim-label"))
+            commands = Gtk.Box(spacing=6)
             group.append(commands)
             flow.append(group)
             return commands

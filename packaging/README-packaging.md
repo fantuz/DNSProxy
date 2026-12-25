@@ -110,7 +110,11 @@ foreground launcher on local port 5053 plus a native launchd installation helper
 Those C executables require neither Homebrew nor Rosetta. The optional
 [desktop launcher](../docs/MACOS-GUI.md) and shared Python source are also
 included from release 4.10.0 onward; opening the GUI requires Homebrew
-GTK/PyGObject. The Mac app, resolver and service helper are ad-hoc signed for integrity. They have no Developer ID signature or Apple notarization. [Verify and open the Mac archive](../docs/MACOS.md#download-and-start).
+GTK/PyGObject. From 4.15.1, official downloads include a Developer ID signed
+app, resolver and service helper. Apple checks all three together, and the
+app carries a stapled ticket. Earlier releases lack Apple notarization.
+Ordinary CI, local and Homebrew builds use ad-hoc signatures.
+[Verify and open the Mac archive](../docs/MACOS.md#download-and-start).
 
 Build RPMs from a committed checkout on Rocky Linux 9:
 
@@ -178,11 +182,11 @@ manifest. It accompanies redistributions of the desktop installer and is not
 needed to run the GUI. Both desktop installers, both source ZIPs and all other
 release assets are covered by the same `SHA256SUMS`.
 
-Mac archives include `gui/` source, `Start-DNSProxy-GUI.command` and a desktop
-guide. `brew install gtk4 pygobject3` supplies the optional GUI runtime. The
-source launcher selects a compatible Homebrew Python without replacing system
-Python or changing global PATH. This delivery is a Homebrew launcher, not a
-self-contained `.app`; the native CLI and launchd service remain independent
+Mac archives include `DNSProxy.app`, `gui/` source, `Start-DNSProxy-GUI.command`
+and a desktop guide. The app bundles the resolver and desktop code.
+`brew install gtk4 pygobject3` supplies the optional GUI runtime. The launcher
+selects a compatible Homebrew Python without replacing system Python or
+changing global PATH. The native CLI and launchd service remain independent
 of Homebrew. See the [Mac desktop guide](../docs/MACOS-GUI.md).
 
 On every platform, **Connect/Disconnect** observes an existing local metrics
@@ -195,27 +199,33 @@ existing service command. See the [shared desktop guide](../docs/DESKTOP-GUI.md)
 ## Automatic and manual releases
 
 1. Set the next release number in the top-level `VERSION` file and merge to
-   `master`.
-2. The first successful build for the new version creates the matching
+   protected `master`. This starts the release automatically. Commits retaining
+   an already-published version produce CI artifacts. Tag pushes cannot start
+   signing or publication.
+2. Wait for Linux packaging, sanitizers, Windows and macOS native tests,
+   extracted-package checks, both Windows desktop installer acceptance jobs
+   and container checks. Review the exact release commit before approving
+   the protected `apple-signing` deployment.
+3. The [signing job](../docs/APPLE-SIGNING.md#release-builds) processes the
+   tested Intel archive first, then Apple Silicon. It signs and submits each
+   package's native code to Apple. Both submissions must be accepted and
+   both apps must pass ticket validation after extraction. The publisher
+   verifies the signed archives against the recorded commit, architecture
+   and hashes before computing `SHA256SUMS`. Missing approval or a failed
+   check blocks the whole release.
+4. The first successful build for the new version creates the matching
    `vVERSION-modern` tag at the tested commit and publishes a regular GitHub release
    with eight Linux daemon packages, four optional Linux GUI packages, two
    Windows portable ZIPs, two resolver/service setup EXEs, two bundled desktop
    setup EXEs, two matching GUI-runtime source ZIPs and two native macOS
-   archives: **22 assets plus `SHA256SUMS`**. Publication waits for both Windows
-   desktop installer jobs, native Windows/macOS builds, extracted-package and
-   desktop acceptance tests, as well as Linux packaging and
-   sanitizers. Commits retaining an already-published version
-   produce CI artifacts. A failed check prevents publication.
-3. To release from the Actions page, open **DNSProxy modern - test and package
-   → Run workflow**, choose `master`, and enable **publish**. Enter a
-   `release_version` higher than both the selected commit's `VERSION` and the
-   highest release tag. The workflow stages a commit that changes only
-   `VERSION`. All eight Linux package builds, Windows and both macOS builds/tests,
-   and the sanitizer job check out that commit before the workflow tags it and publishes
-   the complete set of 22 assets plus `SHA256SUMS`. Both CPU architectures
-   also install and validate the optional GUI packages. A blank
-   field uses the `VERSION` from `master`. Pushing an explicit tag also works
-   when it matches the tagged commit's `VERSION`.
+   archives. This gives **22 assets plus `SHA256SUMS`**.
+
+For a manual release, open **DNSProxy modern - test and package → Run workflow**,
+choose protected `master` and enable **publish**. A blank `release_version`
+uses the version already on `master`. To stage a version-only commit, enter
+a version higher than both the selected commit's `VERSION` and the highest
+release tag. The same tests, signing approval and notarization checks apply
+to the staged commit.
 
 ### Release notes and download links
 
