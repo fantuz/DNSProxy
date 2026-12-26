@@ -20,11 +20,12 @@ name: DNSProxy modern - test and package
 permissions:
   contents: read
 
-# Superseded PR builds have no publication side effects. Release/manual runs
-# keep independent groups and retain the existing per-tag publication lock.
+# Replace obsolete pushes for a PR on the same base. A retry against an older
+# master cannot satisfy the up-to-date rule and must not evict the current CI.
+# Keep release/manual runs independent and preserve the per-tag publish lock.
 concurrency:
-  group: dnsp-modern-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: dnsp-modern-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.base.sha) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
 
 env:
   DNSP_REQUIRE_IPV6: '1'
