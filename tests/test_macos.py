@@ -19,7 +19,8 @@ import unittest
 class MacOSTests(unittest.TestCase):
     def test_packaged_architecture_and_deployment_target(self):
         binary = Path(os.environ['DNSP_TEST_BINARY']).resolve()
-        for name in ('dnsp-modern', 'dnsp-macos', 'DNSProxy.app/Contents/MacOS/DNSProxy'):
+        for name in ('dnsp-modern', 'dnsp-macos', 'DNSProxy.app/Contents/MacOS/DNSProxy',
+                     'DNSProxy.app/Contents/Helpers/dnsp-modern'):
             with self.subTest(executable=name):
                 executable = binary.parent / name
                 architectures = subprocess.check_output(
@@ -30,6 +31,53 @@ class MacOSTests(unittest.TestCase):
                 minimums = re.findall(r'^\s*minos\s+(\S+)', load_commands, re.M)
                 self.assertEqual(len(minimums), 1, load_commands)
                 self.assertEqual(tuple(int(part) for part in minimums[0].split('.'))[:2], (15, 0))
+                libraries = subprocess.check_output(
+                    ['otool', '-L', str(executable)], text=True).splitlines()[1:]
+                self.assertTrue(libraries)
+                for library in libraries:
+                    path = library.strip().split(' (', 1)[0]
+                    self.assertTrue(path.startswith(('/usr/lib/', '/System/Library/')), path)
+                    self.assertNotIn('python', path.lower())
+
+    def test_native_window_without_homebrew(self):
+        root = Path(os.environ['DNSP_TEST_BINARY']).resolve().parent
+        app = root / 'DNSProxy.app'
+        launcher = app / 'Contents/MacOS/DNSProxy'
+        probe = Path(__file__).with_name('check_macos_window.swift')
+        env = dict(os.environ, PATH='/usr/bin:/bin:/usr/sbin:/sbin')
+        help_text = subprocess.check_output([launcher, '--help'], env=env, text=True, timeout=15)
+        self.assertIn('--diagnose', help_text)
+        self.assertIn('--metrics-port', help_text)
+        with tempfile.TemporaryDirectory() as work:
+            check = Path(work) / 'check-window'
+            subprocess.run(['xcrun', 'swiftc', '-swift-version', '5', probe, '-o', check],
+                           check=True, timeout=90)
+            with socket.socket() as listener:
+                listener.bind(('127.0.0.1', 0))
+                listener.listen()
+                listener.settimeout(10)
+                for options in ([], ['--metrics-port', str(listener.getsockname()[1])]):
+                    with self.subTest(options=options), subprocess.Popen(
+                            [launcher, *options], cwd=work, env=env) as process:
+                        try:
+                            if options:
+                                # Read-only mode must request metrics on the chosen local port.
+                                connection, _ = listener.accept()
+                                with connection:
+                                    connection.settimeout(5)
+                                    with connection.makefile('rb') as stream:
+                                        self.assertTrue(stream.readline(512).startswith(b'GET /metrics HTTP/1.'))
+                            subprocess.run([check, str(process.pid), launcher], check=True, timeout=30)
+                            self.assertIsNone(process.poll())
+                        finally:
+                            if process.poll() is None:
+                                process.terminate()
+                                try:
+                                    process.wait(timeout=8)
+                                except subprocess.TimeoutExpired:
+                                    process.kill()
+                                    raise
+        subprocess.run(['codesign', '--verify', '--deep', '--strict', app], check=True)
 
     def test_moved_finder_app_starts_through_launch_services(self):
         root = Path(os.environ['DNSP_TEST_BINARY']).resolve().parent
@@ -42,15 +90,24 @@ class MacOSTests(unittest.TestCase):
                 subprocess.run(['codesign', '--verify', '--strict', str(item)], check=True)
             verify_app = ['codesign', '--verify', '--deep', '--strict', str(app)]
             subprocess.run(verify_app, check=True)
-            # LaunchServices opens the same moved bundle as Finder. The GTK application
-            # prints its own help after the native launcher locates the bundled code.
+            # LaunchServices opens the moved bundle without the archive's other files.
             out, err = Path(temp) / 'stdout', Path(temp) / 'stderr'
             subprocess.run(['/usr/bin/open', '-n', '-W', '--stdout', str(out), '--stderr', str(err),
-                            str(app), '--args', '--help'], check=True, timeout=45)
-            self.assertIn('--metrics-port', out.read_text(), err.read_text() if err.exists() else '')
+                            str(app), '--args', '--diagnose'], check=True, timeout=45)
+            report = out.read_text()
+            version = info['CFBundleShortVersionString']
+            self.assertIn(f'DNSProxy {version}', report, err.read_text() if err.exists() else '')
+            self.assertIn(f'Architecture: {platform.machine()}', report)
+            self.assertIn('Monitor: native SwiftUI', report)
+            self.assertIn('Bundle seal: valid', report)
+            self.assertIn(f'Resolver: dnsp-modern {version}', report)
+            self.assertNotIn(str(app), report)
+            self.assertNotIn(str(app.resolve()), report)
+            self.assertNotRegex(report, r'/(Users|private|var|opt|usr|Applications)/')
             subprocess.run(verify_app, check=True)
             # A substituted resource must invalidate the bundle seal.
-            resource = app / 'Contents/Resources/gui/dnsp-gui.py'
+            resource = app / 'Contents/Resources/MACOS-GUI.md'
+            self.assertTrue(resource.is_file())
             with resource.open('a') as stream:
                 stream.write('\n# modified copy\n')
             self.assertNotEqual(subprocess.run(verify_app, capture_output=True).returncode, 0)

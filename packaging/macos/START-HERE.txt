@@ -6,11 +6,14 @@ DNSProxy on macOS 15 or newer
    In the extracted folder, verify the contents with
    shasum -a 256 -c SHA256SUMS
 
-2. To run the resolver without installing anything, open Start-DNSProxy.command.
-   It listens on loopback port 5053. Control-C stops it. To use the desktop
-   monitor, install its runtime with "brew install gtk4 pygobject3", then move
-   DNSProxy.app to Applications (or ~/Applications) and open it. The app
-   includes its own resolver. System DNS configuration is a separate choice.
+2. Move DNSProxy.app to Applications (or ~/Applications) and open it. The
+   native monitor and bundled resolver need no Homebrew or Python. Start a
+   local resolver on port 5300 or connect to an existing metrics port (9090
+   by default). Opening the monitor leaves system DNS unchanged.
+
+   Start-DNSProxy.command runs the console resolver on port 5053. Control-C
+   stops it. To watch it from the app, connect to port 9090. Do not start
+   another resolver using that same metrics port.
 
 3. Check the Signing line in BUILD-INFO.txt. Starting with 4.15.1, official
    releases include a Developer ID signed app, resolver and service helper.
@@ -31,7 +34,7 @@ DNSProxy on macOS 15 or newer
    For a damaged or malware warning, stop and recheck the official download and
    checksum. Report a persistent warning through the project's security policy.
 
-4. If DNSProxy.app does not open, or opens and reports a missing desktop runtime,
-   run this in Terminal and include its output in a bug report:
-   DNSProxy.app/Contents/Resources/gui/dnsp-gui-macos --diagnose
-   MACOS.md lists each message with its cause and fix.
+4. Open Resolver options for filtering, cache, upstream and network limits.
+   Start-DNSProxy-GUI.command opens the same SwiftUI app. See MACOS-GUI.md.
+   Check the native app from Terminal without installing any packages:
+   DNSProxy.app/Contents/MacOS/DNSProxy --diagnose

@@ -175,18 +175,13 @@ def step(workflow, name):
 
 
 class WorkflowTests(unittest.TestCase):
-    def test_native_macos_uses_the_pin_only_on_intel(self):
-        intel = step(MACOS, "Install the pinned Intel Homebrew desktop runtime")
-        self.assertIn("if: matrix.arch == 'x86_64'", intel)
-        self.assertIn("python3 scripts/homebrew-intel-runtime.py install", intel)
-        self.assertIn("--record dist/macos-gui-runtime.txt", intel)
-        self.assertIn("--github-env", intel)
-        current = step(MACOS, "Install optional Homebrew desktop dependencies")
-        self.assertIn("if: matrix.arch != 'x86_64'", current)
-        self.assertIn("brew install gtk4 pygobject3", current)
-        self.assertEqual(1, MACOS.count("brew install gtk4 pygobject3"))
+    def test_native_release_exercises_the_monitor_without_brew(self):
+        self.assertNotIn("brew install", MACOS)
+        self.assertNotIn("homebrew-intel-runtime.py install", MACOS)
+        self.assertIn("scripts/test-native-macos.sh", MACOS)
+        self.assertIn("test_native_window_without_homebrew", MACOS)
 
-    def test_native_macos_gives_the_intel_leg_room_for_the_pinned_clone(self):
+    def test_native_macos_time_limits(self):
         self.assertIn("timeout-minutes: ${{ matrix.timeout_minutes }}", MACOS)
         matrix = re.search(r"include:\n(.*?)\n    steps:", MACOS, re.DOTALL).group(1)
         self.assertRegex(matrix, r"macos-15-intel\n\s+arch: x86_64\n(?:\s+#.*\n)?\s+timeout_minutes: 45")

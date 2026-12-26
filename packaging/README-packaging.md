@@ -14,7 +14,7 @@ and handles one upstream request at a time per connection.
 | Distribution | Where libcurl comes from | How an installed copy receives an update |
 | --- | --- | --- |
 | Linux DEB / RPM | Distribution packages, dynamically linked | Apply the distribution’s package updates and restart DNSProxy to load the updated library. |
-| macOS archives | Apple's system libcurl | Apply the macOS update and restart DNSProxy. |
+| macOS DMG and TAR.GZ | Apple's system libcurl | Apply the macOS update and restart DNSProxy. |
 | Windows ZIP and installers | Native MSYS2 DLLs bundled and tested together | Install the newer DNSProxy release or replace the complete portable bundle. |
 | GHCR | Debian packages installed during the image build | Pull the updated image and recreate the container. Release builds refresh the package layers. |
 
@@ -91,10 +91,12 @@ do not replace its stub listener or symlink as part of service setup.
 
 ## Packages and architectures
 
-The [latest release](https://github.com/fantuz/DNSProxy/releases/latest#downloads) lists 22 deliverables plus `SHA256SUMS`. These include
+The release workflow prepares 24 deliverables plus `SHA256SUMS`.
+Check the [download table](https://github.com/fantuz/DNSProxy/releases/latest#downloads)
+for the packages available in a given release. The full set includes
 eight Linux daemon packages, four Linux GUI packages, two Windows portable ZIPs, two
 resolver/service setup EXEs, two desktop setup EXEs, two matching desktop-runtime
-source ZIPs and two macOS archives. Package metadata records the source commit as well as the version.
+source ZIPs, two macOS archives and two macOS disk images. Package metadata records the source commit as well as the version.
 
 | Distribution | Format | x86-64 | ARM64 |
 | --- | --- | --- | --- |
@@ -103,18 +105,19 @@ source ZIPs and two macOS archives. Package metadata records the source commit a
 | Debian 13 | DEB | amd64 | arm64 |
 | Rocky Linux 9 | RPM | x86_64 | aarch64 |
 | Windows | Resolver/service setup, desktop setup or portable ZIP | amd64 | arm64 (Windows 11) |
-| macOS 15+ | Native tar.gz with optional Homebrew GUI launcher | x86_64 (Intel) | arm64 (Apple Silicon) |
+| macOS 15+ | SwiftUI app in a DMG or full TAR.GZ | x86_64 (Intel) | arm64 (Apple Silicon) |
 
-The [macOS archives](../docs/MACOS.md) use Apple's system libcurl and include a
-foreground launcher on local port 5053 plus a native launchd installation helper.
-Those C executables require neither Homebrew nor Rosetta. The optional
-[desktop launcher](../docs/MACOS-GUI.md) and shared Python source are also
-included from release 4.10.0 onward; opening the GUI requires Homebrew
-GTK/PyGObject. From 4.15.1, official downloads include a Developer ID signed
-app, resolver and service helper. Apple checks all three together, and the
-app carries a stapled ticket. Earlier releases lack Apple notarization.
-Ordinary CI, local and Homebrew builds use ad-hoc signatures.
-[Verify and open the Mac archive](../docs/MACOS.md#download-and-start).
+Starting with **4.16.0**, [macOS downloads](../docs/MACOS.md#download-and-start)
+include a DMG for desktop installation and a TAR.GZ for the full toolset.
+Choose the build for your processor. Both packages contain the same native
+`DNSProxy.app` for that processor. The app, including advanced controls, runs
+without Homebrew, GTK, Python or Rosetta.
+
+**4.15.1** was the first release with Developer ID signatures and Apple
+notarization for the app, resolver and service helper. It shipped TAR.GZ
+archives only on macOS. The desktop launcher in 4.10.0 through 4.15.1
+required GTK and PyGObject from Homebrew. Ordinary CI, local and Homebrew
+builds use ad-hoc signatures.
 
 Build RPMs from a committed checkout on Rocky Linux 9:
 
@@ -182,12 +185,16 @@ manifest. It accompanies redistributions of the desktop installer and is not
 needed to run the GUI. Both desktop installers, both source ZIPs and all other
 release assets are covered by the same `SHA256SUMS`.
 
-Mac archives include `DNSProxy.app`, `gui/` source, `Start-DNSProxy-GUI.command`
-and a desktop guide. The app bundles the resolver and desktop code.
-`brew install gtk4 pygobject3` supplies the optional GUI runtime. The launcher
-selects a compatible Homebrew Python without replacing system Python or
-changing global PATH. The native CLI and launchd service remain independent
-of Homebrew. See the [Mac desktop guide](../docs/MACOS-GUI.md).
+On macOS, [verify the download](../docs/MACOS.md#download-approval-and-signing)
+against the release's `SHA256SUMS`. Open the DMG, drag **DNSProxy.app** onto
+**Applications**, then eject the image. The [SwiftUI monitor](../docs/MACOS-GUI.md)
+uses the resolver embedded in the app. It needs no files from the TAR.GZ.
+
+The TAR.GZ also includes the standalone `dnsp-modern` resolver, the
+`dnsp-macos` launchd helper, guides and two Terminal launchers.
+`Start-DNSProxy-GUI.command` opens the native app.
+`Start-DNSProxy.command` runs the foreground resolver on loopback port 5053
+with metrics on port 9090.
 
 On every platform, **Connect/Disconnect** observes an existing local metrics
 endpoint, while Start/Stop and window close affect only the GUI-owned resolver.
@@ -207,18 +214,22 @@ existing service command. See the [shared desktop guide](../docs/DESKTOP-GUI.md)
    and container checks. Review the exact release commit before approving
    the protected `apple-signing` deployment.
 3. The [signing job](../docs/APPLE-SIGNING.md#release-builds) processes the
-   tested Intel archive first, then Apple Silicon. It signs and submits each
-   package's native code to Apple. Both submissions must be accepted and
-   both apps must pass ticket validation after extraction. The publisher
-   verifies the signed archives against the recorded commit, architecture
-   and hashes before computing `SHA256SUMS`. Missing approval or a failed
-   check blocks the whole release.
+   tested Intel archive first, then Apple Silicon. For each architecture,
+   it signs the app and both standalone tools and submits them together
+   to Apple. After acceptance it staples the app ticket and verifies the
+   final TAR.GZ. It then packages the verified app from each archive in a
+   separate signed and notarized DMG. It checks the image ticket, compares
+   the mounted app with its archive and runs Gatekeeper assessments on both
+   the image and app.
+   The publisher requires four distinct accepted submissions and checks
+   the commit, architecture and final hashes before computing `SHA256SUMS`.
+   Missing approval or a failed check blocks the whole release.
 4. The first successful build for the new version creates the matching
    `vVERSION-modern` tag at the tested commit and publishes a regular GitHub release
    with eight Linux daemon packages, four optional Linux GUI packages, two
    Windows portable ZIPs, two resolver/service setup EXEs, two bundled desktop
    setup EXEs, two matching GUI-runtime source ZIPs and two native macOS
-   archives. This gives **22 assets plus `SHA256SUMS`**.
+   archives plus the two signed DMGs. This gives **24 assets plus `SHA256SUMS`**.
 
 For a manual release, open **DNSProxy modern - test and package → Run workflow**,
 choose protected `master` and enable **publish**. A blank `release_version`
@@ -295,8 +306,10 @@ include the private GUI runtime.
 macOS downloads are available from v4.2.0 onward as
 `dnsp-modern-VERSION-macos-x86_64.tar.gz` and
 `dnsp-modern-VERSION-macos-arm64.tar.gz`, also covered by `SHA256SUMS`.
+Starting with 4.16.0, releases add `dnsp-modern-VERSION-macos-x86_64.dmg` and
+`dnsp-modern-VERSION-macos-arm64.dmg` to the same manifest.
 The publisher rejects missing, empty, extra, or wrong-version assets, including
-either Windows desktop setup/source pair or Mac archive, before creating a release tag.
+either Windows desktop setup/source pair, Mac archive or DMG, before creating a release tag.
 The publisher does not replace assets of an already-published version.
 
 ## Protocol and performance limitations

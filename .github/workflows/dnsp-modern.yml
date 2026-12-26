@@ -20,11 +20,12 @@ name: DNSProxy modern - test and package
 permissions:
   contents: read
 
-# Superseded PR builds have no publication side effects. Release/manual runs
-# keep independent groups and retain the existing per-tag publication lock.
+# Replace obsolete pushes for a PR on the same base. A retry against an older
+# master cannot satisfy the up-to-date rule and must not evict the current CI.
+# Keep release/manual runs independent and preserve the per-tag publish lock.
 concurrency:
-  group: dnsp-modern-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: dnsp-modern-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.base.sha) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
 
 env:
   DNSP_REQUIRE_IPV6: '1'
@@ -126,11 +127,11 @@ jobs:
             tests/test_modern.py .dockerignore .github/workflows/dnsp-modern-benchmark.yml
           check_paths windows "${common[@]}" bench/ tests/ packaging/windows/ docs/WINDOWS.md \
             scripts/build-windows.sh scripts/build-windows-installer.ps1 scripts/bundle-windows.py scripts/build-windows-gui-bundle.py packaging/windows/gui-bootstrap.py tools/desktop-gui/ scripts/run-windows-tests.py ci/ scripts/update-blocklist.py docs/BLOCKLISTS.md .github/workflows/dnsp-modern-windows.yml .github/workflows/dnsp-windows-gui.yml
-          check_paths macos "${common[@]}" bench/ tests/ packaging/macos/ docs/MACOS.md \
+          check_paths macos "${common[@]}" bench/ tests/ packaging/macos/ docs/MACOS.md tools/native-macos/ scripts/test-native-macos.sh \
             scripts/build-macos.sh scripts/measure-macos-build.py tools/desktop-gui/ scripts/update-blocklist.py docs/BLOCKLISTS.md docs/MACOS-GUI.md docs/DESKTOP-GUI.md scripts/homebrew-intel-runtime.py .github/workflows/dnsp-modern-macos.yml
-          check_paths homebrew Formula/ scripts/homebrew-pin.py tests/test_homebrew_pin.py tests/test_homebrew_reconcile.py \
+          check_paths homebrew tests/check_macos_window.swift tests/test_gui_native.py Formula/ scripts/homebrew-pin.py tests/test_homebrew_pin.py tests/test_homebrew_reconcile.py \
             scripts/homebrew-intel-runtime.py tests/test_homebrew_intel_runtime.py scripts/build-macos.sh \
-            packaging/macos/ tools/desktop-gui/ VERSION docs/MACOS.md .github/workflows/dnsp-modern-homebrew.yml
+            packaging/macos/ tools/desktop-gui/ tools/native-macos/ VERSION docs/MACOS.md .github/workflows/dnsp-modern-homebrew.yml
           check_paths measure_macos scripts/build-macos.sh scripts/measure-macos-build.py .github/workflows/dnsp-modern-macos.yml
           check_paths gui "${ubuntu_common[@]}" packaging/gui/ scripts/build-gui-deb.sh scripts/test-gui-package.py tools/desktop-gui/ tools/linux-gui/ 'tests/test_gui_*.py' \
             docs/LINUX-GUI.md docs/DESKTOP-GUI.md docs/MACOS-GUI.md docs/images/ scripts/build-windows-gui-bundle.py packaging/windows/ .github/workflows/dnsp-linux-gui-poc.yml .github/workflows/dnsp-windows-gui.yml
@@ -478,7 +479,7 @@ jobs:
           PY
 
   notarize:
-    name: Sign and notarize both tested macOS archives
+    name: Sign and notarize both tested macOS archives and disk images
     outputs:
       artifact: ${{ steps.apple.outputs.artifact-id }}
     if: >-
@@ -496,7 +497,8 @@ jobs:
     permissions:
       contents: read
     runs-on: macos-15-intel
-    timeout-minutes: 85
+    # Four sequential Apple submissions, each with a 30-minute timeout.
+    timeout-minutes: 135
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -514,7 +516,7 @@ jobs:
           STAGED_COMMIT: ${{ needs.plan.outputs.staged_release_commit }}
           REQUESTED_VERSION: ${{ inputs.release_version }}
         run: bash scripts/stage-apple-release.sh
-      - name: Sign, submit to Apple and verify each extracted archive
+      - name: Sign, submit to Apple and verify each extracted archive and mounted image
         env:
           DNSP_APPLE_MODE: notarize
           DNSP_APPLE_RELEASE: ${{ needs.plan.outputs.commit }}
@@ -533,6 +535,8 @@ jobs:
           path: |
             signed/*.tar.gz
             signed/*.tar.gz.sha256
+            signed/*.dmg
+            signed/*.dmg.sha256
             signed/notarization-*.json
           if-no-files-found: error
           retention-days: 7
@@ -565,11 +569,11 @@ jobs:
           artifact-ids: ${{ needs.notarize.outputs.artifact }}
           merge-multiple: true
           path: signed
-      - name: Require both Apple acceptances before generating release checksums
+      - name: Require four Apple acceptances before generating release checksums
         env:
           RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
         run: python3 scripts/promote-notarized.py signed release-assets "$RELEASE_COMMIT"
-      - name: Publish Linux packages, Windows installers and ZIPs, macOS archives, and checksums
+      - name: Publish Linux packages, Windows installers and ZIPs, macOS archives and disk images, and checksums
         id: release
         shell: bash
         env:

@@ -31,7 +31,6 @@ jobs:
         include:
           - runner: macos-15-intel
             arch: x86_64
-            # Room to fetch the pinned homebrew-core commit before pouring bottles.
             timeout_minutes: 45
           - runner: macos-26
             arch: arm64
@@ -70,66 +69,56 @@ jobs:
             exit 1
           fi
           "$portable/dnsp-modern" --version
+      - name: Open the native monitor and test resolver ownership without Homebrew
+        run: |
+          set -o pipefail
+          app="$RUNNER_TEMP/DNSProxy portable bundle/DNSProxy.app"
+          evidence="dist/gui-native-macos-${{ matrix.arch }}"
+          mkdir -p "$evidence"
+          bash scripts/test-native-macos.sh "$app" 2>&1 | tee "$evidence/monitor.txt"
+          python3 tests/test_macos.py MacOSTests.test_native_window_without_homebrew -v 2>&1 | tee "$evidence/window.txt"
+          python3 tests/test_gui_macos_launcher.py PackagedCommandTests NativeMacGuiPackageTests -v 2>&1 | tee "$evidence/launcher.txt"
+        env:
+          DNSP_TEST_BINARY: ${{ runner.temp }}/DNSProxy portable bundle/dnsp-modern
       - name: Install protocol fixtures and configure loopback test addresses
         run: |
           python3 -m pip install -r ci/requirements-http2.txt
           for n in 2 3 4 5 6; do sudo ifconfig lo0 alias "127.0.0.$n" up; done
-      - name: Install the pinned Intel Homebrew desktop runtime
-        # Current Homebrew publishes no Intel bottles for GTK 4 and PyGObject, so a plain
-        # install compiles about forty formulae. Freeze the last verified bottle graph.
-        if: matrix.arch == 'x86_64'
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-        run: python3 scripts/homebrew-intel-runtime.py install --record dist/macos-gui-runtime.txt --github-env
-      - name: Install optional Homebrew desktop dependencies
-        if: matrix.arch != 'x86_64'
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-        run: |
-          brew install gtk4 pygobject3
-          brew list --versions > dist/macos-gui-runtime.txt
-      - name: Report launcher diagnostics for a clean and a quarantined copy
+      - name: Verify native diagnostics, quarantine metadata and resource seals
         run: |
           portable="$RUNNER_TEMP/DNSProxy portable bundle"
+          app="$portable/DNSProxy.app"
           report="dist/macos-launcher-report-${{ matrix.arch }}.txt"
-          clean=$("$portable/DNSProxy.app/Contents/Resources/gui/dnsp-gui-macos" --diagnose)
-          printf '%s\n' "$clean" | tee "$report"
-          grep -q '^Bundle seal: valid$' <<< "$clean"
-          grep -q '^Resolver: dnsp-modern ' <<< "$clean"
-          grep -q '^GTK Python: /' <<< "$clean"
-          grep -q '^Download quarantine: absent$' <<< "$clean"
-          # A browser download carries the quarantine attribute. It must not change the seal.
-          quarantined="$RUNNER_TEMP/DNSProxy quarantined copy"
-          mkdir -p "$quarantined"
-          /usr/bin/ditto "$portable/DNSProxy.app" "$quarantined/DNSProxy.app"
-          xattr -w com.apple.quarantine '0081;00000000;DNSProxy CI;' "$quarantined/DNSProxy.app"
-          flagged=$("$quarantined/DNSProxy.app/Contents/Resources/gui/dnsp-gui-macos" --diagnose)
-          printf '\n%s\n' "$flagged" | tee -a "$report"
-          grep -q '^Download quarantine: present' <<< "$flagged"
-          grep -q '^Bundle seal: valid$' <<< "$flagged"
-          codesign --verify --deep --strict "$quarantined/DNSProxy.app"
-      - name: Test the packaged launcher and native GTK interface
+          PATH=/usr/bin:/bin:/usr/sbin:/sbin "$portable/Start-DNSProxy-GUI.command" --diagnose > "$report"
+          cat "$report"
+          grep -Fx "DNSProxy $(cat VERSION)" "$report"
+          grep -Fx 'Architecture: ${{ matrix.arch }}' "$report"
+          grep -Fx 'Monitor: native SwiftUI' "$report"
+          grep -q '^Resolver: dnsp-modern ' "$report"
+          grep -Fx 'Bundle seal: valid' "$report"
+          if xattr -p com.apple.quarantine "$app" >/dev/null 2>&1; then
+            echo '::error::Unexpected quarantine on the freshly built app'
+            exit 1
+          fi
+          echo 'Download quarantine: absent' >> "$report"
+          # Verify a marked copy without opening it or removing the quarantine.
+          copy="$RUNNER_TEMP/DNSProxy quarantined copy/DNSProxy.app"
+          mkdir -p "$(dirname "$copy")"
+          /usr/bin/ditto "$app" "$copy"
+          xattr -w com.apple.quarantine '0081;00000000;DNSProxy CI;' "$copy"
+          xattr -p com.apple.quarantine "$copy" >/dev/null
+          codesign --verify --deep --strict "$copy"
+          echo 'Download quarantine: present on copy, bundle seal valid' >> "$report"
+      - name: Check independent desktop source fixtures
         env:
-          GDK_BACKEND: macos
-          GSK_RENDERER: cairo
+          DNSP_TEST_BINARY: ${{ runner.temp }}/DNSProxy portable bundle/dnsp-modern
         run: |
-          portable="$RUNNER_TEMP/DNSProxy portable bundle"
-          export DNSP_TEST_BINARY="$portable/dnsp-modern"
-          export DNSP_GUI_SOURCE="$portable/gui"
-          "$portable/gui/dnsp-gui-macos" --python-check tests/test_gui_macos_launcher.py -v
-          "$portable/gui/dnsp-gui-macos" --python-check tests/test_gui_platforms.py -v
-          "$portable/gui/dnsp-gui-macos" --python-check tests/test_gui_process.py -v
-          "$portable/gui/dnsp-gui-macos" --python-check tests/test_gui_settings.py -v
-          "$portable/gui/dnsp-gui-macos" --python-check tests/test_gui_telemetry.py -v
-          # Exercise GTK and resolver process controls from inside the sealed Finder bundle.
-          export DNSP_TEST_BINARY="$portable/DNSProxy.app/Contents/Helpers/dnsp-modern"
-          export DNSP_GUI_SOURCE="$portable/DNSProxy.app/Contents/Resources/gui"
-          export PYTHONDONTWRITEBYTECODE=1
-          failed=0
-          "$portable/gui/dnsp-gui-macos" --python-check tests/test_gui_native.py \
-            --binary "$DNSP_TEST_BINARY" --artifacts "$PWD/dist/gui-native-macos-${{ matrix.arch }}" || failed=1
-          codesign --verify --deep --strict "$portable/DNSProxy.app" || failed=1
-          exit "$failed"
+          # These exercise source modules only. The archive supplies the native resolver.
+          python3 tests/test_gui_macos_launcher.py SourceMacGuiLauncherTests -v
+          python3 tests/test_gui_platforms.py -v
+          python3 tests/test_gui_process.py -v
+          python3 tests/test_gui_settings.py -v
+          python3 tests/test_gui_telemetry.py -v
       - name: Test the extracted CLI, launchd service and protocols
         env:
           DNSP_REQUIRE_IPV6: '1'
@@ -164,7 +153,6 @@ jobs:
         with:
           name: dnsp-macos-gui-evidence-${{ matrix.arch }}
           path: |
-            dist/macos-gui-runtime.txt
             dist/macos-signature-${{ matrix.arch }}.txt
             dist/macos-launcher-report-${{ matrix.arch }}.txt
             dist/gui-native-macos-${{ matrix.arch }}/

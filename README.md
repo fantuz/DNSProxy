@@ -77,13 +77,14 @@ The optional [desktop interface](docs/DESKTOP-GUI.md) displays startup settings,
 query activity, latency and daemon statistics on Linux, Windows and macOS.
 It includes grouped settings, diagnostics and controls for a resolver started
 by the interface. Monitoring an existing service is read-only. Linux packages,
-bundled Windows desktop installers and a Homebrew-based Mac launcher provide
+bundled Windows desktop installers and a native Mac app provide
 the platform-specific distribution formats.
 
-Current releases contain 22 downloadable packages and source bundles plus `SHA256SUMS`. These include Linux
-daemon/GUI packages, Windows portable ZIPs, resolver/service and bundled desktop
-setup EXEs, matching desktop-runtime source ZIPs, and native macOS archives with
-the Finder app for the Homebrew-based GUI. Each build records its source revision in
+Release 4.16.0 contains 24 downloadable packages and source bundles plus
+`SHA256SUMS`. These include Linux daemon/GUI packages, Windows portable ZIPs,
+resolver/service and bundled desktop setup EXEs, matching desktop-runtime source
+ZIPs, and native macOS disk images and archives with the SwiftUI monitor.
+Each build records its source revision in
 addition to the version number. See the [latest release and downloads](https://github.com/fantuz/DNSProxy/releases/latest#downloads).
 
 [Windows setup guide](docs/WINDOWS.md)
@@ -106,16 +107,23 @@ and Start Menu entries, with optional configurable Windows service registration.
 The Windows guide distinguishes resolver/service setup, bundled desktop setup,
 portable ZIPs and CI artifacts.
 
-On **macOS 15 or later**, choose the **Intel** or **Apple Silicon** archive,
-[verify it against `SHA256SUMS`](docs/MACOS.md#download-and-start) and extract
-it into its own folder. Run **Start-DNSProxy.command** for a local resolver on
-port **5053**. Both architectures use Apple's system libcurl and run without
-Homebrew or Rosetta. For the optional monitor, install its
-[GTK runtime](docs/MACOS-GUI.md) and open **DNSProxy.app**.
+On **macOS 15 or later**, choose the **Apple Silicon** or **Intel** download
+and [verify it against `SHA256SUMS`](docs/MACOS.md#download-and-start).
+From [4.16.0](docs/releases/4.16.0.md), both formats include the same
+[native SwiftUI monitor](docs/MACOS-GUI.md). Filtering, failover, charts
+and diagnostics all work without Homebrew, GTK, Python or Rosetta.
+
+- **DMG** — Open the disk image, drag **DNSProxy.app** to **Applications**
+  and eject the image. Open the app to start its bundled resolver on port
+  **5300** or monitor an existing resolver.
+- **TAR.GZ** — Extract the full archive into its own folder for the app,
+  standalone resolver, service helper and launchers. **Start-DNSProxy.command**
+  starts the console resolver on port **5053**.
 
 Starting with [4.15.1](docs/releases/4.15.1.md), the release app, resolver and
 service helper are signed with Developer ID and submitted together for Apple
-notarization. The app carries a stapled ticket. See the [Mac guide](docs/MACOS.md#download-approval-and-signing)
+notarization. The app carries a stapled ticket. From 4.16.0 each DMG also
+has its own signature and stapled ticket. See the [Mac guide](docs/MACOS.md#download-approval-and-signing)
 for verification, earlier releases and local builds.
 
 To [build with Homebrew](docs/MACOS.md#install-with-homebrew), run
@@ -766,6 +774,8 @@ before supplying a replacement. See
 
 ## Packages and releases
 
+The [4.16.0 release notes](docs/releases/4.16.0.md) cover the native SwiftUI monitor and the Mac disk images.
+The [4.15.1 release notes](docs/releases/4.15.1.md) cover Developer ID signing and notarization of the Mac app and tools.
 The [4.15.0 release notes](docs/releases/4.15.0.md) cover the dark, light and system appearance, state pill and refreshed charts of the desktop monitor.
 The [4.14.0 release notes](docs/releases/4.14.0.md) cover EDNS client-subnet and cookie stripping, a client allow-list with a per-source request-slot share, opt-in serve-stale, cache and failover metrics, and persistent desktop Start/Stop controls.
 The [4.13.4 release notes](docs/releases/4.13.4.md) cover multiple HTTPS bootstrap addresses, in-flight UDP HTTPS/SVCB coalescing, and opt-in DoH transaction-ID normalization.
@@ -791,7 +801,7 @@ The [4.11.0 release notes](docs/releases/4.11.0.md) cover DNS outcome metrics,
 HTTPS/SVCB and negative caching, desktop settings validation, Windows service
 reconfiguration and measured Apple Silicon build times.
 The [4.10.0 release notes](docs/releases/4.10.0.md) describe the shared desktop
-interface, native Windows GUI installers and Homebrew Mac launcher.
+interface, native Windows GUI installers and native Mac monitor.
 See the [4.9.0 release notes](docs/releases/4.9.0.md) for faster desktop
 sampling, timestamped charts, balanced information panels and CI build reuse.
 The [4.8.0 release notes](docs/releases/4.8.0.md) cover stable desktop refresh,
@@ -814,10 +824,11 @@ Merging a new `VERSION` into protected `master` starts a release build.
 Publication requires the Linux package matrix, sanitizers, native Windows
 and macOS tests, Windows desktop installer checks and container checks to pass.
 A maintainer must approve the [Apple signing job](docs/APPLE-SIGNING.md).
-Both Mac archives must pass notarization and verification before publication.
+Both Mac archives and their separately signed disk images must pass
+notarization and verification before publication.
 The publishing workflow requires eight Linux daemon packages, four architecture-independent
 GUI packages, two Windows ZIPs, two service setup EXEs, two desktop setup EXEs,
-two matching desktop-runtime source ZIPs and two macOS archives,
+two matching desktop-runtime source ZIPs, two macOS archives and two DMGs,
 all covered by `SHA256SUMS`. See the
 [packaging guide](packaging/README-packaging.md) for installation, local
 builds, and manual release recovery.
