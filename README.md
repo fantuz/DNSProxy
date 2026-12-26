@@ -1,10 +1,14 @@
 # DNSProxy — DNS over HTTPS (DoH)
 
+<!-- project-badges:start -->
 <p align="center">
   <a href="https://github.com/fantuz/DNSProxy/actions/workflows/dnsp-modern.yml"><img src="https://github.com/fantuz/DNSProxy/actions/workflows/dnsp-modern.yml/badge.svg?branch=master" alt="Tests and packages" height="20"></a>
   <a href="https://github.com/fantuz/DNSProxy/actions/workflows/codeql.yml"><img src="https://github.com/fantuz/DNSProxy/actions/workflows/codeql.yml/badge.svg?branch=master" alt="CodeQL" height="20"></a>
   <a href="https://github.com/fantuz/DNSProxy/releases/latest"><img src="https://img.shields.io/github/v/release/fantuz/DNSProxy?filter=v*-modern&amp;sort=date&amp;label=release" alt="Latest stable modern release" height="20"></a>
   <a href="https://github.com/fantuz/DNSProxy/releases"><img src="https://img.shields.io/github/downloads/fantuz/DNSProxy/total?label=downloads" alt="Downloads" height="20"></a>
+  <br>
+  <a href="https://github.com/fantuz/DNSProxy/actions/workflows/dnsp-linux-gui-poc.yml?query=branch%3Amaster"><img src="https://github.com/fantuz/DNSProxy/actions/workflows/dnsp-linux-gui-poc.yml/badge.svg?branch=master" alt="Linux desktop monitor on master" height="20"></a>
+  <a href="https://github.com/fantuz/DNSProxy/actions/workflows/dnsp-modern-windows.yml?query=branch%3Amaster"><img src="https://github.com/fantuz/DNSProxy/actions/workflows/dnsp-modern-windows.yml/badge.svg?branch=master" alt="Weekly native Windows build" height="20"></a>
   <br>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/fantuz/DNSProxy" alt="MIT license" height="20"></a>
   <a href="https://github.com/fantuz/DNSProxy/stargazers"><img src="https://img.shields.io/github/stars/fantuz/DNSProxy?style=flat" alt="GitHub stars" height="20"></a>
@@ -20,7 +24,27 @@
   <a href="https://www.rfc-editor.org/rfc/rfc8484"><img src="https://img.shields.io/badge/DoH-RFC%208484-blue" alt="RFC 8484" height="20"></a>
   <a href="docs/benchmarks/linux-doh-2026-11-27/README.md"><img src="https://img.shields.io/badge/DoH_benchmark-results-326b4c" alt="DoH forwarder benchmark results" height="20"></a>
   <a href="SECURITY.md"><img src="https://img.shields.io/badge/security-private%20reporting-507269" alt="Security policy and private vulnerability reporting" height="20"></a>
+  <br>
+  <a href="docs/DESKTOP-GUI.md"><img src="https://img.shields.io/badge/desktop_monitor-Linux_%7C_Windows_%7C_macOS-365aa2?logo=gtk&amp;logoColor=white" alt="Optional GTK 4 desktop monitor for Linux, Windows and macOS" height="20"></a>
+  <a href="docs/MACOS.md#install-with-homebrew"><img src="https://img.shields.io/badge/Homebrew-tap-FBB040?logo=homebrew" alt="Install with Homebrew" height="20"></a>
+  <a href="#logs-and-prometheus-metrics"><img src="https://img.shields.io/badge/metrics-Prometheus-365aa2?logo=prometheus&amp;logoColor=white" alt="Prometheus metrics" height="20"></a>
+  <a href="#ipv4-and-ipv6-listeners"><img src="https://img.shields.io/badge/listeners-IPv4_%2B_IPv6-507269" alt="IPv4 and IPv6 listeners" height="20"></a>
+  <a href="docs/UPSTREAM_FAILOVER.md"><img src="https://img.shields.io/badge/failover-optional_backup_resolver-507269" alt="Optional failover to a backup DoH resolver" height="20"></a>
+  <br>
+  <a href="https://www.rfc-editor.org/rfc/rfc8467"><img src="https://img.shields.io/badge/query_padding-RFC_8467-blue" alt="Optional query padding: RFC 8467" height="20"></a>
+  <a href="#client-subnet-and-cookies"><img src="https://img.shields.io/badge/client_subnet-removed_by_default-blue" alt="EDNS Client Subnet (RFC 7871) is removed from unsigned queries by default" height="20"></a>
+  <a href="https://www.rfc-editor.org/rfc/rfc8767"><img src="https://img.shields.io/badge/serve_stale-RFC_8767-blue" alt="Optional stale answers: RFC 8767" height="20"></a>
+  <a href="docs/TCP_SESSIONS.md"><img src="https://img.shields.io/badge/TCP_pipelining-RFC_7766-blue" alt="DNS over TCP sessions with pipelining: RFC 7766" height="20"></a>
+  <a href=".github/workflows/dnsp-modern-fuzz.yml"><img src="https://img.shields.io/badge/parsers-fuzzed-507269" alt="libFuzzer runs on the DNS and HTTP cache parsers" height="20"></a>
+  <br>
+  <a href="https://fantuz.github.io/DNSProxy/"><img src="https://img.shields.io/website?url=https%3A%2F%2Ffantuz.github.io%2FDNSProxy%2F&amp;label=website&amp;logo=github&amp;logoColor=white" alt="Project website" height="20"></a>
+  <a href="https://github.com/fantuz/DNSProxy/forks"><img src="https://img.shields.io/github/forks/fantuz/DNSProxy?style=flat" alt="Forks" height="20"></a>
+  <a href="https://github.com/fantuz/DNSProxy/graphs/commit-activity"><img src="https://img.shields.io/github/commit-activity/m/fantuz/DNSProxy" alt="Commit activity" height="20"></a>
+  <a href="https://github.com/fantuz/DNSProxy/pulls"><img src="https://img.shields.io/github/issues-pr/fantuz/DNSProxy" alt="Open pull requests" height="20"></a>
+  <a href="https://github.com/fantuz/DNSProxy/discussions"><img src="https://img.shields.io/badge/discussions-community-507269" alt="Community discussions" height="20"></a>
+  <a href=".github/dependabot.yml"><img src="https://img.shields.io/badge/Dependabot-weekly-025E8C?logo=dependabot&amp;logoColor=white" alt="Weekly Dependabot updates" height="20"></a>
 </p>
+<!-- project-badges:end -->
 
 DNSProxy bridges conventional **DNS clients (UDP/TCP)** to upstream
 **DNS-over-HTTPS (DoH)** resolvers. The `dnsp-modern` forwarder
