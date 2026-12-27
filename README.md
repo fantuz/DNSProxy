@@ -113,7 +113,8 @@ From [4.16.0](docs/releases/4.16.0.md), both formats include the same
 [native SwiftUI monitor](docs/MACOS-GUI.md). Filtering, failover, charts
 and diagnostics all work without Homebrew, GTK, Python or Rosetta. The app
 keeps your resolver settings between launches and can stay in the menu bar
-with the resolver running after its window closes.
+with the resolver running after its window closes. It follows your Mac's
+language in [nine languages](docs/MACOS-GUI.md#languages).
 
 - **DMG** — Open the disk image, drag **DNSProxy.app** to **Applications**
   and eject the image. Open the app to start its bundled resolver on port

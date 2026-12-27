@@ -38,12 +38,12 @@ struct BackgroundPreferences: View {
     @State private var message = ""
 
     var body: some View {
-        DisclosureGroup("Background and startup") {
+        DisclosureGroup(tr("Background and startup")) {
             VStack(alignment: .leading, spacing: 10) {
-                Toggle("Keep running in the menu bar when the window closes", isOn: $keepRunning)
-                Toggle("Start the resolver when DNSProxy opens", isOn: $autoStart)
-                Toggle("Open DNSProxy at login", isOn: Binding(get: { loginItem }, set: { setLoginItem($0) }))
-                Toggle("Notify me if the resolver stops or fails over", isOn: Binding(get: { notify }, set: { setNotify($0) }))
+                Toggle(tr("Keep running in the menu bar when the window closes"), isOn: $keepRunning)
+                Toggle(tr("Start the resolver when DNSProxy opens"), isOn: $autoStart)
+                Toggle(tr("Open DNSProxy at login"), isOn: Binding(get: { loginItem }, set: { setLoginItem($0) }))
+                Toggle(tr("Notify me if the resolver stops or fails over"), isOn: Binding(get: { notify }, set: { setNotify($0) }))
                 if !message.isEmpty {
                     Text(message).font(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -60,7 +60,7 @@ struct BackgroundPreferences: View {
             try LoginItem.set(enabled)
             message = ""
         } catch {
-            message = "macOS did not change the login item. Move DNSProxy to Applications, or use System Settings › General › Login Items."
+            message = tr("macOS did not change the login item. Move DNSProxy to Applications, or use System Settings › General › Login Items.")
         }
         loginItem = LoginItem.enabled
     }
@@ -73,7 +73,7 @@ struct BackgroundPreferences: View {
         }
         Task { @MainActor in
             notify = await Notices.authorize()
-            message = notify ? "" : "Allow notifications for DNSProxy in System Settings › Notifications first."
+            message = notify ? "" : tr("Allow notifications for DNSProxy in System Settings › Notifications first.")
         }
     }
 }
@@ -86,24 +86,24 @@ struct StatusMenu: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Text("DNSProxy · \(monitor.status)")
+        Text(verbatim: "DNSProxy · " + tr(monitor.status))
         if monitor.ownsProcess {
-            Text("DNS port \(monitor.port)")
+            Text(tr("DNS port {0}", monitor.port))
         }
         Divider()
-        Button("Open DNSProxy") {
+        Button(tr("Open DNSProxy")) {
             openWindow(id: "resolver")
             NSApp.activate()
         }
         if monitor.demo {
             EmptyView()
         } else if monitor.active {
-            Button(monitor.ownsProcess ? "Stop resolver" : "Disconnect") { monitor.stop() }
+            Button(monitor.ownsProcess ? tr("Stop resolver") : tr("Disconnect")) { monitor.stop() }
         } else {
-            Button("Start resolver") { monitor.start() }
+            Button(tr("Start resolver")) { monitor.start() }
                 .disabled(!monitor.canStart)
         }
         Divider()
-        Button("Quit DNSProxy") { NSApp.terminate(nil) }
+        Button(tr("Quit DNSProxy")) { NSApp.terminate(nil) }
     }
 }

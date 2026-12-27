@@ -141,8 +141,11 @@ private final class Reservation {
 enum ModelTests {
     static func main() async {
         do {
+            // Expected text below is English, whatever language the test machine uses.
+            L10n.language = "en"
             try settingsTests()
             try advancedSettingsTests()
+            try localizationTests()
             try telemetryTests()
             try inspectorTests()
             try await monitorTests()

@@ -92,6 +92,30 @@ changes that. Each choice applies at once and all four start off.
   They are the same normalized lines as in **Diagnostics**: no resolver
   output, query name, URL or path.
 
+## Languages
+
+The monitor follows the language order under **System Settings › General ›
+Language & Region**. It is available in English, French, German, Spanish,
+Simplified Chinese, Turkish, Russian, Japanese and Greek. To choose a language
+for DNSProxy alone, add the app under **Language & Region › Applications**.
+With any other language first, the monitor shows the next listed language it
+has, or English.
+
+- Translated: the window, the resolver options with their checks and
+  warnings, the menu bar item and the notices. macOS translates its own
+  menus, file panels and dialogs.
+- English in every language: the session log and the unified log, exported
+  snapshots, `--help` and `--diagnose`, so a report reads the same whoever
+  sends it. The one exception is a rejected setting, whose message is logged
+  as shown. Protocol names, DNS reply codes and file paths stay as written.
+- The translations were produced by machine and have not yet been reviewed
+  by native speakers or checked in a running window. Corrections are welcome.
+  Each language is one file, `tools/native-macos/Strings.<language>.swift`,
+  with the English text on one line and its translation on the next. Run
+  `python3 tests/test_macos_localization.py` after a change. It checks that
+  every language has every text, with the same values, numbers and technical
+  terms. It cannot judge wording.
+
 ## Resolver options
 
 - **Listeners** controls the addresses and client networks. The default is
@@ -202,6 +226,7 @@ the extracted app's signature, system libraries and window ownership using
 a system-only PATH. Loopback fixtures exercise the bundled resolver, a port
 conflict, observer disconnect, recovery and shutdown. They also cover saved
 settings in a private preferences suite, the HTTP/3 check against the bundled
-resolver, stop notices and automatic start. These tests leave the
+resolver, stop notices, automatic start and the lookup of every translation
+in each language. These tests leave the
 Mac's adapter DNS settings and your own preferences unchanged. Follow the [Mac verification guide](MACOS.md#download-approval-and-signing)
 for the official downloads.

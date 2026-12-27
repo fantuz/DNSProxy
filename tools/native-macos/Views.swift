@@ -30,8 +30,8 @@ struct ResolverView: View {
             Divider()
             VStack(alignment: .leading, spacing: 14) {
                 status
-                Picker("View", selection: $page) {
-                    ForEach(["Overview", "Monitoring", "Process", "Diagnostics"], id: \.self) { Text($0) }
+                Picker(tr("View"), selection: $page) {
+                    ForEach(["Overview", "Monitoring", "Process", "Diagnostics"], id: \.self) { Text(tr($0)) }
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
@@ -64,18 +64,18 @@ struct ResolverView: View {
                             : AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
                         layout {
                             VStack {
-                                Picker("Queries", selection: $transport) {
-                                    ForEach(["All", "UDP", "TCP"], id: \.self) { Text($0) }
+                                Picker(tr("Queries"), selection: $transport) {
+                                    ForEach(["All", "UDP", "TCP"], id: \.self) { Text(tr($0)) }
                                 }.pickerStyle(.segmented)
-                                QueryChart(title: "Queries per second", values: monitor.series[transport] ?? [],
-                                           unit: "queries per second", height: 145)
+                                QueryChart(title: tr("Queries per second"), values: monitor.series[transport] ?? [],
+                                           unit: tr("queries per second"), height: 145)
                             }
                             VStack {
-                                Picker("Latency", selection: $latency) {
-                                    ForEach(["Client p95", "Upstream p95"], id: \.self) { Text($0) }
+                                Picker(tr("Latency"), selection: $latency) {
+                                    ForEach(["Client p95", "Upstream p95"], id: \.self) { Text(tr($0)) }
                                 }.pickerStyle(.segmented)
-                                QueryChart(title: "Latency (ms)", values: monitor.series[latency] ?? [],
-                                           unit: "milliseconds", height: 145)
+                                QueryChart(title: tr("Latency (ms)"), values: monitor.series[latency] ?? [],
+                                           unit: tr("milliseconds"), height: 145)
                             }
                         }
                     }
@@ -98,7 +98,7 @@ struct ResolverView: View {
                     .background(Color.blue.gradient, in: RoundedRectangle(cornerRadius: 10))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Local resolver").font(.headline).accessibilityAddTraits(.isHeader)
+                    Text(tr("Local resolver")).font(.headline).accessibilityAddTraits(.isHeader)
                     Text(observing ? "127.0.0.1" : monitor.options.listenerSummary).lineLimit(2)
                         .font(.system(.body, design: .monospaced))
                         .foregroundStyle(.secondary)
@@ -106,13 +106,13 @@ struct ResolverView: View {
             }
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .top, spacing: 12) {
-                    field("DNS port", value: $monitor.port, prompt: "5300")
-                    field("Metrics port", value: $monitor.metricsPort, prompt: "9090")
+                    field(tr("DNS port"), value: $monitor.port, prompt: "5300")
+                    field(tr("Metrics port"), value: $monitor.metricsPort, prompt: "9090")
                 }
-                field("Upstream HTTPS URL", value: $monitor.upstreamURL, prompt: "HTTPS resolver URL")
-                    .help("Enter an HTTPS URL without credentials, query parameters or a fragment.")
-                field("Bootstrap IP", value: $monitor.bootstrapIP, prompt: "Optional")
-                    .help("Use up to eight comma-separated IP addresses for a hostname. Leave blank for numeric HTTPS hosts.")
+                field(tr("Upstream HTTPS URL"), value: $monitor.upstreamURL, prompt: tr("HTTPS resolver URL"))
+                    .help(tr("Enter an HTTPS URL without credentials, query parameters or a fragment."))
+                field(tr("Bootstrap IP"), value: $monitor.bootstrapIP, prompt: tr("Optional"))
+                    .help(tr("Use up to eight comma-separated IP addresses for a hostname. Leave blank for numeric HTTPS hosts."))
             }
             .textFieldStyle(.roundedBorder)
             .disabled(monitor.active)
@@ -120,7 +120,7 @@ struct ResolverView: View {
                 Label(message, systemImage: "exclamationmark.triangle")
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityLabel("Check settings. \(message)")
+                    .accessibilityLabel(tr("Check settings. {0}", message))
             }
         }
     }
@@ -139,12 +139,12 @@ struct ResolverView: View {
     private var actions: some View {
         VStack(alignment: .leading, spacing: 9) {
             if monitor.demo {
-                Label("Synthetic data only", systemImage: "waveform.path.ecg")
+                Label(tr("Synthetic data only"), systemImage: "waveform.path.ecg")
             } else if monitor.active {
                 Button {
                     monitor.stop()
                 } label: {
-                    Label(observing ? "Disconnect" : "Stop resolver",
+                    Label(observing ? tr("Disconnect") : tr("Stop resolver"),
                           systemImage: observing ? "link" : "stop.fill")
                         .frame(maxWidth: .infinity)
                 }
@@ -154,23 +154,23 @@ struct ResolverView: View {
                 Button {
                     monitor.start()
                 } label: {
-                    Label("Start resolver", systemImage: "play.fill")
+                    Label(tr("Start resolver"), systemImage: "play.fill")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(!monitor.canStart)
-                .help("Run the bundled resolver with these settings (⌘R)")
+                .help(tr("Run the bundled resolver with these settings (⌘R)"))
                 Button {
                     monitor.connect()
                 } label: {
-                    Label("Connect to existing resolver", systemImage: "link")
+                    Label(tr("Connect to existing resolver"), systemImage: "link")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
                 .keyboardShortcut("k", modifiers: .command)
                 .disabled(!monitor.canConnect)
-                .help("Use the metrics port to monitor an existing resolver (⌘K)")
+                .help(tr("Use the metrics port to monitor an existing resolver (⌘K)"))
             }
             Text(actionHint)
                 .font(.callout)
@@ -181,21 +181,21 @@ struct ResolverView: View {
     }
 
     private var actionHint: String {
-        if monitor.demo { return "Close the demo and launch normally for live monitoring." }
-        if observing { return "Only the metrics port applies here. Disconnect to edit settings." }
+        if monitor.demo { return tr("Close the demo and launch normally for live monitoring.") }
+        if observing { return tr("Only the metrics port applies here. Disconnect to edit settings.") }
         if monitor.active {
             return keepRunning
-                ? "Stop to edit settings. Closing this window leaves the resolver running; use the menu bar item or Quit to stop it."
-                : "Stop to edit settings. Closing this window also stops the resolver it started."
+                ? tr("Stop to edit settings. Closing this window leaves the resolver running; use the menu bar item or Quit to stop it.")
+                : tr("Stop to edit settings. Closing this window also stops the resolver it started.")
         }
-        return "Start forwards eligible queries to your HTTPS provider. Connect uses only the metrics port."
+        return tr("Start forwards eligible queries to your HTTPS provider. Connect uses only the metrics port.")
     }
 
     private var footer: String {
         if monitor.ready {
-            return "Totals cover the resolver’s lifetime. Cache entries and in-flight queries show the latest reading."
+            return tr("Totals cover the resolver’s lifetime. Cache entries and in-flight queries show the latest reading.")
         }
-        return "Starting a resolver leaves system DNS unchanged. Send queries to its local DNS port to see traffic."
+        return tr("Starting a resolver leaves system DNS unchanged. Send queries to its local DNS port to see traffic.")
     }
 
     private var advancedControls: some View {
@@ -203,7 +203,7 @@ struct ResolverView: View {
             Button {
                 editing = true
             } label: {
-                Label("Resolver options…", systemImage: "slider.horizontal.3")
+                Label(tr("Resolver options…"), systemImage: "slider.horizontal.3")
                     .frame(maxWidth: .infinity)
             }
             .controlSize(.large)
@@ -217,8 +217,8 @@ struct ResolverView: View {
             }
             if monitor.monitoring {
                 HStack {
-                    Button(monitor.paused ? "Resume" : "Pause") { monitor.paused.toggle() }
-                    Button("Sample now") { monitor.sampleNow() }
+                    Button(monitor.paused ? tr("Resume") : tr("Pause")) { monitor.paused.toggle() }
+                    Button(tr("Sample now")) { monitor.sampleNow() }
                 }
             }
             SamplingPreferences(monitor: monitor)
@@ -229,19 +229,19 @@ struct ResolverView: View {
     private var status: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Text("Resolver activity")
+                Text(tr("Resolver activity"))
                     .font(.title.bold())
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
-                Label(monitor.status, systemImage: statusIcon)
+                Label(tr(monitor.status), systemImage: statusIcon)
                     .font(.headline)
                     .padding(.horizontal, 11)
                     .padding(.vertical, 5)
                     .background(statusColor.opacity(0.16), in: Capsule())
-                    .accessibilityLabel("Monitor status")
-                    .accessibilityValue(monitor.status)
+                    .accessibilityLabel(tr("Monitor status"))
+                    .accessibilityValue(tr(monitor.status))
             }
-            Text(monitor.detail)
+            Text(monitor.detailText)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -266,13 +266,13 @@ struct ResolverView: View {
 
     private func explanation(_ metric: Metric) -> String {
         switch metric.label {
-        case "Queries": return "UDP and TCP queries received since this resolver started."
-        case "Cache hits": return "Queries answered from the cache."
-        case "Cache entries": return "Unexpired entries in the cache right now."
-        case "Upstream": return "DNS over HTTPS requests sent to the upstream provider."
-        case "Failures": return "Failed upstream requests, including timeouts."
-        case "In flight": return "Queries currently waiting for an upstream reply."
-        default: return metric.label
+        case "Queries": return tr("UDP and TCP queries received since this resolver started.")
+        case "Cache hits": return tr("Queries answered from the cache.")
+        case "Cache entries": return tr("Unexpired entries in the cache right now.")
+        case "Upstream": return tr("DNS over HTTPS requests sent to the upstream provider.")
+        case "Failures": return tr("Failed upstream requests, including timeouts.")
+        case "In flight": return tr("Queries currently waiting for an upstream reply.")
+        default: return tr(metric.label)
         }
     }
 
@@ -281,7 +281,7 @@ struct ResolverView: View {
         return LazyVGrid(columns: grid, spacing: 10) {
             ForEach(displayedMetrics) { metric in
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(metric.label).foregroundStyle(.secondary)
+                    Text(tr(metric.label)).foregroundStyle(.secondary)
                     Text(UInt64(metric.value)?.formatted() ?? metric.value)
                         .font(.system(.title3, design: .rounded, weight: .semibold))
                         .monospacedDigit()
@@ -293,8 +293,8 @@ struct ResolverView: View {
                 .panel()
                 .help(explanation(metric))
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(metric.label)
-                .accessibilityValue(monitor.metrics.isEmpty ? "Unavailable" : metric.value)
+                .accessibilityLabel(tr(metric.label))
+                .accessibilityValue(monitor.metrics.isEmpty ? tr("Unavailable") : metric.value)
                 .accessibilityHint(explanation(metric))
             }
         }
@@ -328,7 +328,7 @@ private struct QueryChart: View {
                 if let latest = values.last {
                     Text(latest, format: .number.precision(.fractionLength(0...2)))
                         .font(.headline.monospacedDigit())
-                        .accessibilityLabel("Latest \(unit)")
+                        .accessibilityLabel(tr("Latest {0}", unit))
                         .accessibilityValue(latest.formatted(.number.precision(.fractionLength(0...2))))
                 }
             }
@@ -337,7 +337,7 @@ private struct QueryChart: View {
                     Image(systemName: "chart.xyaxis.line")
                         .font(.title2)
                         .accessibilityHidden(true)
-                    Text("Waiting for interval data.")
+                    Text(tr("Waiting for interval data."))
                         .multilineTextAlignment(.center)
                 }
                 .foregroundStyle(.secondary)
@@ -346,9 +346,9 @@ private struct QueryChart: View {
                 chart.frame(height: height)
             }
             HStack {
-                Text(values.count == 1 ? "1 interval" : "\(values.count) intervals")
+                Text(tr("Intervals: {0}", String(values.count)))
                 Spacer()
-                Text("Latest")
+                Text(tr("Latest"))
             }
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
@@ -360,17 +360,17 @@ private struct QueryChart: View {
 
     private var chart: some View {
         Chart(values.indices, id: \.self) { index in
-            AreaMark(x: .value("Interval", index), y: .value(unit, values[index]))
+            AreaMark(x: .value(tr("Interval"), index), y: .value(unit, values[index]))
                 .foregroundStyle(LinearGradient(colors: [.blue.opacity(0.26), .blue.opacity(0.03)],
                                                 startPoint: .top, endPoint: .bottom))
                 .accessibilityHidden(true)
-            LineMark(x: .value("Interval", index), y: .value(unit, values[index]))
+            LineMark(x: .value(tr("Interval"), index), y: .value(unit, values[index]))
                 .foregroundStyle(Color.blue)
                 .lineStyle(StrokeStyle(lineWidth: 2, lineJoin: .round))
-                .accessibilityLabel("Interval \(index + 1)")
+                .accessibilityLabel(tr("Interval {0}", String(index + 1)))
                 .accessibilityValue("\(values[index].formatted(.number.precision(.fractionLength(0...2)))) \(unit)")
             if index == values.count - 1 {
-                PointMark(x: .value("Interval", index), y: .value(unit, values[index]))
+                PointMark(x: .value(tr("Interval"), index), y: .value(unit, values[index]))
                     .foregroundStyle(Color.blue)
                     .symbolSize(36)
                     .accessibilityHidden(true)

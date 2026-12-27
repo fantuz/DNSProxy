@@ -60,9 +60,9 @@ struct MonitorSettings {
 
     static func validationError(port: String, metricsPort: String, upstreamURL: String, bootstrapIP: String) -> String? {
         guard let dns = portNumber(port), let metrics = portNumber(metricsPort) else {
-            return "Use port numbers from 1024 to 65535."
+            return tr("Use port numbers from 1024 to 65535.")
         }
-        guard dns != metrics else { return "Choose different ports for DNS and metrics." }
+        guard dns != metrics else { return tr("Choose different ports for DNS and metrics.") }
         return upstreamError(upstreamURL: upstreamURL, bootstrapIP: bootstrapIP)
     }
 
@@ -72,13 +72,13 @@ struct MonitorSettings {
 
     static func upstreamError(upstreamURL: String, bootstrapIP: String) -> String? {
         guard let host = upstreamHost(upstreamURL) else {
-            return "Use an HTTPS address without credentials, escapes, a query or a fragment."
+            return tr("Use an HTTPS address without credentials, escapes, a query or a fragment.")
         }
         if !bootstrapIP.isEmpty {
-            guard !numericIP(host) else { return "Leave the bootstrap field empty for a numeric upstream." }
+            guard !numericIP(host) else { return tr("Leave the bootstrap field empty for a numeric upstream.") }
             let addresses = bootstrapList(bootstrapIP)
             guard addresses.count <= 8, addresses.allSatisfy(numericIP) else {
-                return "Use up to eight comma-separated numeric IP addresses or leave bootstrap empty."
+                return tr("Use up to eight comma-separated numeric IP addresses or leave bootstrap empty.")
             }
         }
         return nil

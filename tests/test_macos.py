@@ -86,6 +86,10 @@ class MacOSTests(unittest.TestCase):
             shutil.copytree(root / app.name, app)
             info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
             self.assertEqual(info['CFBundleShortVersionString'], (Path(__file__).resolve().parents[1] / 'VERSION').read_text().strip())
+            # macOS offers the app's languages only if the built bundle declares them.
+            declared = plistlib.loads((Path(__file__).resolve().parents[1] / 'packaging/macos/Desktop-Info.plist').read_bytes())
+            self.assertEqual(info['CFBundleLocalizations'], declared['CFBundleLocalizations'])
+            self.assertEqual(len(info['CFBundleLocalizations']), 9)
             for item in (root / 'dnsp-modern', root / 'dnsp-macos', app / 'Contents/Helpers/dnsp-modern'):
                 subprocess.run(['codesign', '--verify', '--strict', str(item)], check=True)
             verify_app = ['codesign', '--verify', '--deep', '--strict', str(app)]

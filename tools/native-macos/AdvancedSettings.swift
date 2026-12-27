@@ -138,14 +138,14 @@ struct ResolverOptions: Equatable, Codable {
         }
         if !localOnly {
             messages.append(entries(allowedClients).isEmpty
-                ? "Other devices may reach your resolver. No client network restrictions are configured."
-                : "Other devices on the allowed networks may reach your resolver.")
+                ? tr("Other devices may reach your resolver. No client network restrictions are configured.")
+                : tr("Other devices on the allowed networks may reach your resolver."))
         }
-        if forwardECS { messages.append("Forwarding ECS can disclose client subnet information to the provider.") }
+        if forwardECS { messages.append(tr("Forwarding ECS can disclose client subnet information to the provider.")) }
         if backupEnabled {
             messages.append(hedge
-                ? "Delayed parallel requests can send a slow query to both providers before the first attempt fails."
-                : "Failover can send the same DNS query to both providers.")
+                ? tr("Delayed parallel requests can send a slow query to both providers before the first attempt fails.")
+                : tr("Failover can send the same DNS query to both providers."))
         }
         return messages
     }
@@ -153,7 +153,7 @@ struct ResolverOptions: Equatable, Codable {
     private func number(_ text: String, _ range: ClosedRange<Int>, _ title: String) throws -> Int {
         guard (1...10).contains(text.utf8.count), text.utf8.allSatisfy({ (48...57).contains($0) }),
               let value = Int(text), range.contains(value) else {
-            throw Invalid("\(title) must be between \(range.lowerBound) and \(range.upperBound).")
+            throw Invalid(tr("{0} must be between {1} and {2}.", title, String(range.lowerBound), String(range.upperBound)))
         }
         return value
     }
@@ -163,7 +163,7 @@ struct ResolverOptions: Equatable, Codable {
               let info = try? URL(fileURLWithPath: path).resolvingSymlinksInPath()
                 .resourceValues(forKeys: [.isRegularFileKey, .isReadableKey]),
               info.isRegularFile == true, info.isReadable == true else {
-            throw Invalid("Choose a readable file for each list and CA bundle.")
+            throw Invalid(tr("Choose a readable file for each list and CA bundle."))
         }
     }
 
@@ -180,15 +180,15 @@ struct ResolverOptions: Equatable, Codable {
 
     private func validatePolicy() throws {
         guard !blocklists.isEmpty, blocklists.count + allowlists.count <= 64 else {
-            throw Invalid("Choose at least one blocklist and at most 64 list files in total.")
+            throw Invalid(tr("Choose at least one blocklist and at most 64 list files in total."))
         }
-        guard Self.responses.contains(blockResponse) else { throw Invalid("Choose a block response.") }
-        let interval = try number(reloadMS, 0...86400000, "File check interval")
-        guard interval == 0 || interval >= 100 else { throw Invalid("File checks need 0 or at least 100 ms.") }
+        guard Self.responses.contains(blockResponse) else { throw Invalid(tr("Choose a block response.")) }
+        let interval = try number(reloadMS, 0...86400000, tr("File check interval"))
+        guard interval == 0 || interval >= 100 else { throw Invalid(tr("File checks need 0 or at least 100 ms.")) }
     }
 
     private func upstream(_ url: String, _ bootstrap: String) throws -> String {
-        guard bootstrap.utf8.count <= 512 else { throw Invalid("Use up to eight numeric bootstrap addresses.") }
+        guard bootstrap.utf8.count <= 512 else { throw Invalid(tr("Use up to eight numeric bootstrap addresses.")) }
         if let message = MonitorSettings.upstreamError(upstreamURL: url, bootstrapIP: bootstrap) {
             throw Invalid(message)
         }
@@ -199,34 +199,34 @@ struct ResolverOptions: Equatable, Codable {
         guard backupEnabled else { return [] }
         let pins = try upstream(backupURL, backupBootstrap)
         guard let original = MonitorSettings.upstreamHost(primary),
-              let backup = MonitorSettings.upstreamHost(backupURL) else { throw Invalid("Check both HTTPS URLs.") }
+              let backup = MonitorSettings.upstreamHost(backupURL) else { throw Invalid(tr("Check both HTTPS URLs.")) }
         let sameHost = original == backup || (address(original) != nil && address(original) == address(backup))
         let firstPort = URLComponents(string: primary)?.port ?? 443
         let secondPort = URLComponents(string: backupURL)?.port ?? 443
         guard !sameHost || firstPort != secondPort else {
-            throw Invalid("Choose a different host or port for the backup resolver.")
+            throw Invalid(tr("Choose a different host or port for the backup resolver."))
         }
         var flags = ["--backup-upstream", backupURL]
         if !pins.isEmpty { flags += ["--backup-bootstrap-address", pins] }
-        let share = try number(primaryShare, 1...99, "Primary deadline share")
+        let share = try number(primaryShare, 1...99, tr("Primary deadline share"))
         if share != 50 { flags += ["--failover-primary-share", String(share)] }
         return flags
     }
 
     private func clientFlags() throws -> [String] {
-        guard allowedClients.utf8.count <= 4096 else { throw Invalid("The client network list is too long.") }
+        guard allowedClients.utf8.count <= 4096 else { throw Invalid(tr("The client network list is too long.")) }
         let clients = entries(allowedClients)
         guard clients.count <= 64, !clients.isEmpty || allowedClients.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else { throw Invalid("Use up to 64 client addresses or networks.") }
+        else { throw Invalid(tr("Use up to 64 client addresses or networks.")) }
         var flags: [String] = []
         for network in clients {
             let parts = network.split(separator: "/", omittingEmptySubsequences: false)
             guard parts.count <= 2, let ip = address(String(parts[0])) else {
-                throw Invalid("Use numeric client addresses or networks such as 127.0.0.0/8.")
+                throw Invalid(tr("Use numeric client addresses or networks such as 127.0.0.0/8."))
             }
             if parts.count == 2 {
-                guard parts[1].count <= 3 else { throw Invalid("Check the client network prefix.") }
-                _ = try number(String(parts[1]), 0...(ip.count * 8), "Network prefix")
+                guard parts[1].count <= 3 else { throw Invalid(tr("Check the client network prefix.")) }
+                _ = try number(String(parts[1]), 0...(ip.count * 8), tr("Network prefix"))
             }
             flags += ["--allow-client", network]
         }
@@ -246,32 +246,32 @@ struct ResolverOptions: Equatable, Codable {
     // in arguments(...) should touch the filesystem.
     private func launchFlags(port: String, metricsPort: String, upstreamURL: String, bootstrapIP: String) throws -> [String] {
         guard listeners.utf8.count <= 512, (1...8).contains(entries(listeners).count) else {
-            throw Invalid("Choose one to eight numeric DNS listener addresses.")
+            throw Invalid(tr("Choose one to eight numeric DNS listener addresses."))
         }
         var args: [String] = []
         var seen = Set<[UInt8]>()
         for host in entries(listeners) {
             guard let ip = address(host), seen.insert(ip).inserted else {
-                throw Invalid("Use unique numeric IPv4 or IPv6 listener addresses without a scope.")
+                throw Invalid(tr("Use unique numeric IPv4 or IPv6 listener addresses without a scope."))
             }
             args += ["-l", host]
         }
-        guard let dns = MonitorSettings.portNumber(port) else { throw Invalid("Use a DNS port from 1024 to 65535.") }
+        guard let dns = MonitorSettings.portNumber(port) else { throw Invalid(tr("Use a DNS port from 1024 to 65535.")) }
         let pins = try upstream(upstreamURL, bootstrapIP)
         args += ["-p", String(dns), "-s", upstreamURL]
         if metrics {
             guard let metric = MonitorSettings.portNumber(metricsPort), metric != dns else {
-                throw Invalid("Choose a separate metrics port from 1024 to 65535.")
+                throw Invalid(tr("Choose a separate metrics port from 1024 to 65535."))
             }
             args += ["-m", String(metric)]
         }
         if !pins.isEmpty { args += ["--bootstrap-address", pins] }
         if cache {
-            args += ["--cache-entries", String(try number(cacheEntries, 1...1024, "Cache entries"))]
+            args += ["--cache-entries", String(try number(cacheEntries, 1...1024, tr("Cache entries")))]
         }
         if serveStale {
-            guard cache else { throw Invalid("Enable the cache to serve stale answers.") }
-            args += ["--serve-stale", String(try number(staleSeconds, 1...259200, "Stale window in seconds"))]
+            guard cache else { throw Invalid(tr("Enable the cache to serve stale answers.")) }
+            args += ["--serve-stale", String(try number(staleSeconds, 1...259200, tr("Stale window in seconds")))]
         }
         if zeroDoHID { args.append("--doh-zero-id") }
         if padding { args.append("--edns-padding") }
@@ -280,16 +280,16 @@ struct ResolverOptions: Equatable, Codable {
         args.append(contentsOf: try failoverFlags(primary: upstreamURL))
         let defaults = Self()
         for limit in Self.limits {
-            let value = try number(self[keyPath: limit.key], limit.range, limit.title)
+            let value = try number(self[keyPath: limit.key], limit.range, tr(limit.title))
             if String(value) != defaults[keyPath: limit.key] { args += [limit.id, String(value)] }
         }
         guard let connect = Int(dohConnectMS), let timeout = Int(dohTimeoutMS), connect <= timeout else {
-            throw Invalid("The HTTPS connection deadline must fit within the total deadline.")
+            throw Invalid(tr("The HTTPS connection deadline must fit within the total deadline."))
         }
         if hedge {
-            let delay = try number(hedgeMS, 1...60000, "Parallel request delay")
+            let delay = try number(hedgeMS, 1...60000, tr("Parallel request delay"))
             guard backupEnabled, delay < timeout else {
-                throw Invalid("Parallel requests require a backup and a delay below the total HTTPS deadline.")
+                throw Invalid(tr("Parallel requests require a backup and a delay below the total HTTPS deadline."))
             }
             args += ["--upstream-hedge-ms", String(delay)]
         }

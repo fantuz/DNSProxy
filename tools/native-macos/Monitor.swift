@@ -61,6 +61,11 @@ final class Monitor: ObservableObject {
     @Published private(set) var ready = false
     @Published private(set) var status = "Idle"
     @Published private(set) var detail = "Start a local resolver or connect to an existing metrics listener."
+    // The same line as a catalog key and its values. Status and detail stay in English for the log,
+    // exports and tests; the window shows them through `tr` and `detailText`.
+    @Published private(set) var detailKey = "Start a local resolver or connect to an existing metrics listener."
+    private(set) var detailArguments: [String] = []
+    var detailText: String { L10n.string(detailKey, detailArguments) }
     @Published private(set) var metrics: [Metric] = []
     @Published private(set) var history: [Double] = []
     @Published var selectedPID: Int32?
@@ -165,7 +170,9 @@ final class Monitor: ObservableObject {
         http3Available = await NativeTools.probeHTTP3()
     }
 
-    static let http3Unavailable = "HTTP/3 is not available with this Mac’s system libcurl. Turn off “Prefer HTTP/3”."
+    static var http3Unavailable: String {
+        tr("HTTP/3 is not available with this Mac’s system libcurl. Turn off “Prefer HTTP/3”.")
+    }
 
     var validationMessage: String? {
         do {
@@ -176,7 +183,7 @@ final class Monitor: ObservableObject {
 
     var commandPreview: String {
         (try? options.commandPreview(port: port, metricsPort: metricsPort, upstreamURL: upstreamURL,
-                                     bootstrapIP: bootstrapIP)) ?? "Check the settings before starting."
+                                     bootstrapIP: bootstrapIP)) ?? tr("Check the settings before starting.")
     }
 
     private func arguments() throws -> [String] {
@@ -187,14 +194,14 @@ final class Monitor: ObservableObject {
 
     func apply(_ options: ResolverOptions, port: String, metricsPort: String, upstreamURL: String,
                bootstrapIP: String) async throws {
-        guard !active && !checking else { throw MonitorProblem("Stop the session before editing.") }
+        guard !active && !checking else { throw MonitorProblem(tr("Stop the session before editing.")) }
         checking = true
         defer { checking = false }
         if options.http3 && http3Available == false { throw MonitorProblem(Self.http3Unavailable) }
         _ = try options.arguments(port: port, metricsPort: metricsPort, upstreamURL: upstreamURL, bootstrapIP: bootstrapIP)
         if let args = options.policyArguments { try await NativeTools.validatePolicy(args) }
         try Task.checkCancellation()
-        guard !active else { throw MonitorProblem("A session is already running.") }
+        guard !active else { throw MonitorProblem(tr("A session is already running.")) }
         self.options = options
         self.port = port
         self.metricsPort = metricsPort
@@ -221,7 +228,7 @@ final class Monitor: ObservableObject {
     func start() {
         guard !active && !checking && !demo else { return }
         guard let args = try? arguments() else {
-            clear("Invalid settings", validationMessage ?? "Check the listener and upstream settings.")
+            clear("Invalid settings", validationMessage ?? tr("Check the listener and upstream settings."))
             return
         }
         guard let helper = NativeTools.resolver else {
@@ -286,11 +293,16 @@ final class Monitor: ObservableObject {
         series = series.mapValues { Array($0.suffix(max(1, historyLimit))) }
         history = series["All"] ?? []
     }
-    private func clear(_ label: String, _ message: String) {
-        if label != status { appendMessage(label + " · " + message) }
+    private func describe(_ message: String, _ arguments: [String] = []) {
+        detailArguments = arguments
+        detailKey = message
+        detail = L10n.fill(message, arguments)
+    }
+    private func clear(_ label: String, _ message: String, _ arguments: [String] = []) {
+        if label != status { appendMessage(label + " · " + L10n.fill(message, arguments)) }
         ready = false
         status = label
-        detail = message
+        describe(message, arguments)
         metrics = []
         resetInterval()
     }
@@ -366,9 +378,10 @@ final class Monitor: ObservableObject {
             if !ready { appendMessage(demo ? "Demo sample" : "Receiving local metrics.") }
             ready = true
             status = paused ? "Paused" : (demo ? "Demo" : (ownsProcess ? "Running" : "Connected"))
-            if demo { detail = "Synthetic data. No listener or DNS requests." }
-            else if ownsProcess { detail = "DNS on \(options.listenerSummary) · port \(port). System DNS unchanged." }
-            else { detail = "Read-only monitoring. Disconnecting leaves the resolver running." }
+            if demo { describe("Synthetic data. No listener or DNS requests.") }
+            else if ownsProcess {
+                describe("DNS on {0} · port {1}. System DNS unchanged.", [options.listenerSummary, port])
+            } else { describe("Read-only monitoring. Disconnecting leaves the resolver running.") }
         } catch {
             guard !Task.isCancelled, generation == request else { return }
             clear("Unavailable", paused ? "No valid metrics. Try a manual refresh." : "No valid metrics. Check the local listener and port. Retrying.")
@@ -384,11 +397,11 @@ final class Monitor: ObservableObject {
         guard !reset, let before = backupRequests, total > before, now - lastFailoverNotice >= 600 else { return }
         lastFailoverNotice = now
         appendMessage("Failover · Queries are being sent to the backup provider.")
-        notify?("DNSProxy is using the backup provider", "The primary DNS provider did not answer in time.")
+        notify?(tr("DNSProxy is using the backup provider"), tr("The primary DNS provider did not answer in time."))
     }
 
     func snapshot() throws -> Data {
-        guard let latest, let lastSampleTime else { throw MonitorProblem("Collect a sample before exporting.") }
+        guard let latest, let lastSampleTime else { throw MonitorProblem(tr("Collect a sample before exporting.")) }
         let report: [String: Any] = [
             "format": 1, "demo": demo, "paused": paused, "status": status, "retained": !ready,
             "sampleTime": ISO8601DateFormatter().string(from: lastSampleTime),
@@ -447,8 +460,8 @@ final class Monitor: ObservableObject {
         } else if requested {
             clear("Stopped", "The local resolver has stopped.")
         } else {
-            clear("Exited", "Resolver exit code \(process.terminationStatus). Check ports and policy settings.")
-            notify?("The DNSProxy resolver stopped", "It exited on its own. Open DNSProxy to check ports and settings.")
+            clear("Exited", "Resolver exit code {0}. Check ports and policy settings.", [String(process.terminationStatus)])
+            notify?(tr("The DNSProxy resolver stopped"), tr("It exited on its own. Open DNSProxy to check ports and settings."))
         }
     }
 

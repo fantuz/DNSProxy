@@ -75,7 +75,7 @@ enum NativeTools {
 
     static func validatePolicy(_ arguments: [String]) async throws {
         guard let helper = resolver, arguments.contains("--check-blocklists") else {
-            throw MonitorProblem("The bundled policy validator is unavailable.")
+            throw MonitorProblem(tr("The bundled policy validator is unavailable."))
         }
         let child = Process()
         child.executableURL = helper
@@ -85,7 +85,7 @@ enum NativeTools {
         child.standardOutput = FileHandle.nullDevice
         child.standardError = FileHandle.nullDevice
         do { try child.run() }
-        catch { throw MonitorProblem("The bundled resolver could not check these files.") }
+        catch { throw MonitorProblem(tr("The bundled resolver could not check these files.")) }
         defer {
             if child.isRunning && child.processIdentifier > 0 {
                 Darwin.kill(child.processIdentifier, SIGKILL)
@@ -95,12 +95,12 @@ enum NativeTools {
         let limit = ProcessInfo.processInfo.systemUptime + 30
         while child.isRunning {
             guard ProcessInfo.processInfo.systemUptime < limit else {
-                throw MonitorProblem("Policy validation timed out after 30 seconds.")
+                throw MonitorProblem(tr("Policy validation timed out after 30 seconds."))
             }
             try await Task.sleep(for: .milliseconds(50))
         }
         guard child.terminationStatus == 0 else {
-            throw MonitorProblem("The resolver rejected these lists. Check file access and domain syntax. Settings are unchanged.")
+            throw MonitorProblem(tr("The resolver rejected these lists. Check file access and domain syntax. Settings are unchanged."))
         }
     }
 }

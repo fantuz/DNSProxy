@@ -116,4 +116,16 @@ func telemetryTests() throws {
     let demo = TelemetryReport(sample: .demo(tick: 2), previous: .demo(tick: 1), elapsed: 0.5)
     try check(demo.rates.count == 5 && demo.rates.values.allSatisfy { $0.isFinite && $0 > 0 },
               "Demo failed to produce all five charts")
+
+    // The window translates section titles, labels and the interval state when it shows them.
+    // Each must be a listed key, or a protocol name that every language shows as written.
+    let shown = Set(L10n.displayKeys).union(L10n.untranslated)
+    for report in [baseline, live, idle, demo] {
+        for section in report.sections {
+            try check(shown.contains(section.title) && section.metrics.allSatisfy { shown.contains($0.label) },
+                      "A telemetry title or label has no translation entry")
+        }
+    }
+    try check(["Reset", "Live", "Baseline"].allSatisfy { shown.contains($0) },
+              "An interval state has no translation entry")
 }

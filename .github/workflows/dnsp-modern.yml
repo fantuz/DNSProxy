@@ -98,6 +98,7 @@ jobs:
           python3 tests/test_gui_settings.py -v
           python3 tests/test_gui_telemetry.py -v
           python3 tests/test_gui_macos_launcher.py -v
+          python3 tests/test_macos_localization.py -v
           python3 tests/test_homebrew_pin.py -v
           python3 tests/test_homebrew_reconcile.py -v
           python3 tests/test_homebrew_intel_runtime.py -v

@@ -211,32 +211,40 @@ struct ProcessInspectorView: View {
 
     private var selected: Int32? { monitor.selectedPID ?? monitor.ownedPID }
 
+    // The service line is built in English, part by part. Translate each part for display only.
+    static func serviceText(_ status: String) -> String {
+        status.components(separatedBy: " · ").map { part -> String in
+            let exit = "Last exit "
+            return part.hasPrefix(exit) ? tr("Last exit {0}", String(part.dropFirst(exit.count))) : tr(part)
+        }.joined(separator: " · ")
+    }
+
     var body: some View {
         if monitor.demo {
-            Text("Demo mode leaves local processes and services untouched.")
+            Text(tr("Demo mode leaves local processes and services untouched."))
                 .foregroundStyle(.secondary)
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Picker("Resolver instance", selection: $monitor.selectedPID) {
-                        Text(monitor.ownedPID == nil ? "Choose a resolver" : "Launched by this window")
+                    Picker(tr("Resolver instance"), selection: $monitor.selectedPID) {
+                        Text(monitor.ownedPID == nil ? tr("Choose a resolver") : tr("Launched by this window"))
                             .tag(Optional<Int32>.none)
                         ForEach(pids, id: \.self) { pid in
-                            Text("dnsp-modern · PID \(String(pid))").tag(Optional(pid))
+                            Text(verbatim: "dnsp-modern · PID " + String(pid)).tag(Optional(pid))
                         }
                         if let pid = monitor.selectedPID, !pids.contains(pid) {
-                            Text("PID \(String(pid)) · Unavailable").tag(Optional(pid))
+                            Text(tr("PID {0} · Unavailable", String(pid))).tag(Optional(pid))
                         }
                     }
-                    LabeledContent("Packaged system service", value: service)
+                    LabeledContent(tr("Packaged system service"), value: Self.serviceText(service))
                     Divider()
                     if let process, process.pid == selected {
                         resources(process)
                     } else {
-                        Text(selected != nil ? "Process unavailable. Check permissions or select a running resolver."
-                             : "Select a readable resolver to inspect its resources and startup options.")
+                        Text(selected != nil ? tr("Process unavailable. Check permissions or select a running resolver.")
+                             : tr("Select a readable resolver to inspect its resources and startup options."))
                     }
-                    Text("Process inspection is read-only. Traffic readings follow the connected metrics port independently.")
+                    Text(tr("Process inspection is read-only. Traffic readings follow the connected metrics port independently."))
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 6)
@@ -247,31 +255,31 @@ struct ProcessInspectorView: View {
 
     @ViewBuilder private func resources(_ sample: ResolverProcess) -> some View {
         let uptime = max(0, Date().timeIntervalSince1970 - Double(sample.started) / 1_000_000)
-        LabeledContent("Process ID", value: String(sample.pid))
-        LabeledContent("Uptime", value: Duration.seconds(uptime).formatted(.time(pattern: .hourMinuteSecond)))
-        LabeledContent("CPU · one core", value: percent(cpu))
-        LabeledContent("Peak sampled CPU", value: percent(peakCPU))
-        LabeledContent("Resident memory", value: memory(sample.resident))
-        LabeledContent("Peak sampled memory", value: memory(peakMemory))
-        LabeledContent("Threads", value: String(sample.threads))
+        LabeledContent(tr("Process ID"), value: String(sample.pid))
+        LabeledContent(tr("Uptime"), value: Duration.seconds(uptime).formatted(.time(pattern: .hourMinuteSecond)))
+        LabeledContent(tr("CPU · one core"), value: percent(cpu))
+        LabeledContent(tr("Peak sampled CPU"), value: percent(peakCPU))
+        LabeledContent(tr("Resident memory"), value: memory(sample.resident))
+        LabeledContent(tr("Peak sampled memory"), value: memory(peakMemory))
+        LabeledContent(tr("Threads"), value: String(sample.threads))
         Divider()
-        Text("Startup options").font(.headline)
+        Text(tr("Startup options")).font(.headline)
         if let options = sample.options {
-            LabeledContent("DNS port", value: String(options.dns))
-            LabeledContent("Loopback metrics port", value: options.metrics.map { String($0) } ?? "Off")
+            LabeledContent(tr("DNS port"), value: String(options.dns))
+            LabeledContent(tr("Loopback metrics port"), value: options.metrics.map { String($0) } ?? tr("Off"))
             if !options.flags.isEmpty {
                 Text(options.flags.joined(separator: "  ")).font(.system(.callout, design: .monospaced))
-                Text("Other argument values are hidden for privacy.").foregroundStyle(.secondary)
+                Text(tr("Other argument values are hidden for privacy.")).foregroundStyle(.secondary)
             }
             if let port = options.metrics, port >= 1024 {
-                Button("Connect to loopback port \(String(port))") {
+                Button(tr("Connect to loopback port {0}", String(port))) {
                     monitor.metricsPort = String(port)
                     monitor.connect()
                 }
                 .disabled(monitor.active || monitor.checking || monitor.demo)
             }
         } else {
-            Text("Startup arguments unavailable or unrecognized.")
+            Text(tr("Startup arguments unavailable or unrecognized."))
         }
     }
 
