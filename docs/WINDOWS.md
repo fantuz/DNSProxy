@@ -128,6 +128,30 @@ The installed reversible DNS helper is
 requires an automatic service on port 53 and both loopback families. A custom
 port, Manual startup or IPv4-only choice requires explicit client configuration.
 
+### Setup languages
+
+Setup follows the Windows display language in English, French, German,
+Italian, Spanish, Turkish, Russian and Japanese. With any other display
+language it asks which of these to use. `/LANG=de` chooses one explicitly, also
+for a silent installation; the codes are `en`, `fr`, `de`, `it`, `es`, `tr`, `ru`
+and `ja`.
+
+- Translated: the wizard, its service, options and monitoring pages, component
+  names and the messages Setup itself shows.
+- English in every language: Start Menu shortcut names, so that an upgrade
+  never leaves a second set and this guide matches what you see; the license;
+  messages from the PowerShell service helpers, including validation errors
+  for a port or upstream; and the **Modify DNSProxy service** dialog.
+- Simplified Chinese and Greek are not offered yet. The pinned Inno Setup
+  compiler ships no wizard texts for them, so Setup stays in English there
+  while the [desktop interface](DESKTOP-GUI.md#languages) is translated.
+- DNSProxy's own texts were produced by machine and have not yet been reviewed
+  by native speakers. Corrections are welcome. Each language is one file,
+  `packaging/windows/languages/<code>.isl`, with the same entries as `en.isl`.
+  Run `python3 tests/test_windows_installer_i18n.py` after a change. It checks
+  that every language has every entry, with the same values, numbers and
+  technical terms. It cannot judge wording.
+
 ### Modify an installed service
 
 Open **Modify DNSProxy service** from the Start menu. The administrator dialog shows the registered DNS and metrics ports, upstream, bootstrap IP, listeners and startup type. Apply validates the proposed settings, restarts the service and checks a DNS reply on UDP and TCP on each configured listener. Choose a health-check name your upstream and filtering policy permit. A previously stopped service runs for the checks and returns to its stopped state.
@@ -185,7 +209,7 @@ loopback, automatic startup and immediate start:
 
 Optional arguments are `/PORT=53`, `/UPSTREAM=https://dns.google/dns-query`,
 `/BOOTSTRAP=8.8.8.8`, `/IPV6=0`, `/AUTOSTART=0`, `/STARTNOW=0` and
-`/METRICSPORT=9090`. The metrics port must differ from the DNS port; `0` disables
+`/METRICSPORT=9090`. `/LANG=fr` sets the [setup language](#setup-languages). The metrics port must differ from the DNS port; `0` disables
 metrics. The desktop setup variant includes the GUI component and its runtime.
 Pass URL and matching bootstrap together. Omitting `/SERVICE=1` installs only
 the application. Silent upgrades preserve an existing service automatically.
@@ -195,7 +219,9 @@ through a data file, never interpolated into a PowerShell command.
 
 CI compiles the wizard with pinned, SHA-256-verified Inno Setup 6.6.1. Both native
 architectures run the real setup EXE with MSYS2 removed from PATH. Acceptance
-opens/cancels the wizard and saves screenshots, checks the optional-service
+opens/cancels the wizard and saves screenshots, opens it once in each translated
+language and compares the service pages with that language's file, installs and
+removes once under `/LANG=ja`, checks the optional-service
 default, service options, local HTTPS DNS queries, retained configuration and logs
 on reinstall, stopped-service preservation, stale-file cleanup, ownership/port
 conflicts, DNS-state guards and uninstall. It also locks the installed libcurl

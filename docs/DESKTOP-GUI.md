@@ -175,6 +175,7 @@ Greek, the same ten as the [Mac app](MACOS-GUI.md#languages).
   line and its translation on the next. Run `python3 tests/test_gui_i18n.py`
   after a change. It checks that every language has every text, with the same
   values, numbers and technical terms. It cannot judge wording.
+- The Windows setup wizard has [its own language list](WINDOWS.md#setup-languages).
 - Chinese and Japanese need a font that covers those scripts. Windows and
   most Linux desktops have one. A minimal Linux install may show boxes until
   a CJK font package is installed.

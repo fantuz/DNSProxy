@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 
 import test_modern as fixtures
@@ -108,6 +109,10 @@ class InstallerTests(unittest.TestCase):
                 if path.exists() and not any(path.iterdir()):
                     path.rmdir()
 
+    def installed_language(self):
+        key = "'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{439B9015-B446-4C7E-95F1-923143B86B53}_is1'"
+        return self.ps(f"(Get-ItemProperty {key}).'Inno Setup: Language'").stdout.strip()
+
     def assert_installed_payload(self):
         binary = self.app / 'bin/dnsp-modern.exe'
         arch = os.environ['DNSP_TEST_WINDOWS_ARCH']
@@ -140,7 +145,7 @@ class InstallerTests(unittest.TestCase):
                 client.sendall(struct.pack('!H', len(packet)) + packet)
                 self.assertEqual(fixtures.Tests.tcp_frame(client), answer)
 
-    def test_a_interactive_wizard_can_be_cancelled_before_changes(self):
+    def wizard_controls(self):
         # Exercise native controls without a Python UI runtime in the product.
         from ctypes import wintypes
 
@@ -149,6 +154,8 @@ class InstallerTests(unittest.TestCase):
         user.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
         user.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
         user.IsWindowVisible.argtypes = [wintypes.HWND]
+        user.IsWindowEnabled.argtypes = [wintypes.HWND]
+        user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
         user.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
         user.EnumChildWindows.argtypes = [wintypes.HWND, callback_type, wintypes.LPARAM]
         user.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
@@ -197,6 +204,17 @@ class InstallerTests(unittest.TestCase):
                     f'$bitmap.Save({path},[Drawing.Imaging.ImageFormat]::Png); '
                     '$graphics.Dispose(); $bitmap.Dispose()')
 
+        def owner(handle):
+            process_id = wintypes.DWORD()
+            user.GetWindowThreadProcessId(handle, ctypes.byref(process_id))
+            return process_id.value
+
+        return SimpleNamespace(user=user, windows=windows, wait_for=wait_for, click=click,
+                               screenshot=screenshot, owner=owner)
+
+    def test_a_interactive_wizard_can_be_cancelled_before_changes(self):
+        native = self.wizard_controls()
+        user, wait_for, click, screenshot = native.user, native.wait_for, native.click, native.screenshot
         process = subprocess.Popen([str(self.installer), '/SP-'], env=self.environment)
         try:
             wizard = wait_for(lambda entry: entry[2] == 'TWizardForm' and 'DNSProxy' in entry[1])
@@ -220,6 +238,87 @@ class InstallerTests(unittest.TestCase):
         finally:
             if process.poll() is None:
                 subprocess.run(['taskkill.exe', '/PID', str(process.pid), '/T', '/F'], capture_output=True)
+
+    def test_a_wizard_follows_the_requested_language(self):
+        # /LANG chooses a language the way a matching Windows display language
+        # does. Inno Setup's own controls are found by window class, because
+        # their captions come from the compiler's translations. The captions
+        # checked here are DNSProxy's, read from its language files.
+        native = self.wizard_controls()
+        user, windows, wait_for = native.user, native.windows, native.wait_for
+        folder = Path(__file__).resolve().parents[1] / 'packaging/windows/languages'
+
+        def catalog(language):
+            lines = (folder / f'{language}.isl').read_text(encoding='utf-8').splitlines()
+            return dict(line.split('=', 1) for line in lines if '=' in line and not line.startswith(';'))
+
+        english = catalog('en')
+        languages = sorted(path.stem for path in folder.glob('*.isl') if path.stem != 'en')
+        self.assertGreaterEqual(len(languages), 7)
+        for language in languages:
+            text = catalog(language)
+            with self.subTest(language=language):
+                process = subprocess.Popen([str(self.installer), '/SP-', f'/LANG={language}'], env=self.environment)
+                try:
+                    wizard = wait_for(lambda entry: entry[2] == 'TWizardForm' and 'DNSProxy' in entry[1])
+
+                    def shown():
+                        return {caption for _, caption, _ in windows(wizard)}
+
+                    def until(condition):
+                        deadline = time.monotonic() + 30
+                        while time.monotonic() < deadline:
+                            found = condition()
+                            if found:
+                                return found
+                            time.sleep(.1)
+                        self.fail(f'Wizard state not reached in {language}. Windows: {windows(wizard)}')
+
+                    def waiting_button():
+                        # On the license page only Next is disabled, until the agreement is accepted.
+                        buttons = [handle for handle, _, kind in windows(wizard)
+                                   if kind.endswith('Button') and 'Radio' not in kind]
+                        disabled = [handle for handle in buttons if not user.IsWindowEnabled(handle)]
+                        return disabled[0] if len(buttons) >= 2 and len(disabled) == 1 else None
+
+                    forward = until(waiting_button)
+                    choices = until(lambda: [handle for handle, _, kind in windows(wizard) if 'Radio' in kind])
+                    self.assertEqual(len(choices), 2, windows(wizard))
+                    for choice in choices:
+                        user.PostMessageW(choice, 0x00F5, 0, 0)  # BM_CLICK
+                        deadline = time.monotonic() + 2
+                        while not user.IsWindowEnabled(forward) and time.monotonic() < deadline:
+                            time.sleep(.1)
+                        if user.IsWindowEnabled(forward):
+                            break
+                    self.assertTrue(user.IsWindowEnabled(forward), windows(wizard))
+                    user.PostMessageW(forward, 0x00F5, 0, 0)
+                    until(lambda: text['ServicePageCaption'] in shown())
+                    for name in ('ServicePageDescription', 'ServicePageText'):
+                        self.assertIn(text[name], shown(), name)
+                    self.assertNotIn(english['ServicePageCaption'], shown())
+                    native.screenshot(f'language-{language}-service-choice.png')
+                    selector = wait_for(lambda entry: 'CheckListBox' in entry[2], wizard)
+                    user.SendMessageW(selector, 0x0186, 0, 0)  # LB_SETCURSEL
+                    user.SendMessageW(selector, 0x0100, 0x20, 0)  # WM_KEYDOWN / Space
+                    user.SendMessageW(selector, 0x0101, 0x20, 0)
+                    user.PostMessageW(forward, 0x00F5, 0, 0)
+                    until(lambda: text['OptionBootstrap'] in shown())
+                    for name in ('OptionsPageCaption', 'OptionsPageDescription', 'OptionsPageText', 'OptionPort',
+                                 'OptionUpstream', 'OptionIPv6', 'OptionAutoStart', 'OptionStartNow'):
+                        self.assertIn(text[name], shown(), name)
+                    native.screenshot(f'language-{language}-service-options.png')
+                    # Closing the window asks the same question as Cancel.
+                    user.PostMessageW(wizard, 0x0010, 0, 0)  # WM_CLOSE
+                    confirmation = wait_for(lambda entry: entry[2] == '#32770' and
+                                            native.owner(entry[0]) == native.owner(wizard))
+                    user.PostMessageW(confirmation, 0x0111, 6, 0)  # WM_COMMAND / IDYES
+                    process.wait(timeout=20)
+                    self.assertFalse(self.app.exists())
+                finally:
+                    if process.poll() is None:
+                        subprocess.run(['taskkill.exe', '/PID', str(process.pid), '/T', '/F'], capture_output=True)
+        self.assertIsNone(self.service())
 
     def assert_modify_dialog_cancels(self):
         from ctypes import wintypes
@@ -249,8 +348,18 @@ class InstallerTests(unittest.TestCase):
         with self.installation():
             self.assertIsNone(self.service())
             self.assert_installed_payload()
+            # The hosted runner's display language is English.
+            self.assertEqual(self.installed_language(), 'en')
             after = self.ps('Get-DnsClientServerAddress | Select-Object InterfaceIndex,AddressFamily,ServerAddresses | ConvertTo-Json -Depth 4').stdout
             self.assertEqual(json.loads(before), json.loads(after))
+
+    def test_requested_language_is_installed_and_removed(self):
+        # Shortcut names stay in English in every language, so the payload
+        # check and the uninstaller work as they do after an English setup.
+        with self.installation('/LANG=ja'):
+            self.assertEqual(self.installed_language(), 'ja')
+            self.assertIsNone(self.service())
+            self.assert_installed_payload()
 
     def test_service_configuration_https_upgrade_and_dns_uninstall_guard(self):
         port = fixtures.unused_ports()[0]
