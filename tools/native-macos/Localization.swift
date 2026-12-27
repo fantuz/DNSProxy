@@ -9,11 +9,12 @@ import Foundation
 enum L10n {
     // Listed in the app's Info.plist as CFBundleLocalizations, so macOS offers
     // them under System Settings › General › Language & Region › Applications.
-    static let languages = ["en", "fr", "de", "es", "zh-Hans", "tr", "ru", "ja", "el"]
+    static let languages = ["en", "fr", "de", "it", "es", "zh-Hans", "tr", "ru", "ja", "el"]
 
     private static let catalogs: [String: [String: String]] = [
-        "fr": parse(french), "de": parse(german), "es": parse(spanish), "zh-Hans": parse(chinese),
-        "tr": parse(turkish), "ru": parse(russian), "ja": parse(japanese), "el": parse(greek)
+        "fr": parse(french), "de": parse(german), "it": parse(italian), "es": parse(spanish),
+        "zh-Hans": parse(chinese), "tr": parse(turkish), "ru": parse(russian), "ja": parse(japanese),
+        "el": parse(greek)
     ]
 
     // Follows the user's language order, including a language chosen for this app alone.

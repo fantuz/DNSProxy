@@ -95,8 +95,8 @@ changes that. Each choice applies at once and all four start off.
 ## Languages
 
 The monitor follows the language order under **System Settings › General ›
-Language & Region**. It is available in English, French, German, Spanish,
-Simplified Chinese, Turkish, Russian, Japanese and Greek. To choose a language
+Language & Region**. It is available in English, French, German, Italian,
+Spanish, Simplified Chinese, Turkish, Russian, Japanese and Greek. To choose a language
 for DNSProxy alone, add the app under **Language & Region › Applications**.
 With any other language first, the monitor shows the next listed language it
 has, or English.

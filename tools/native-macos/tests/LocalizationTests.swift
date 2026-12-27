@@ -18,9 +18,9 @@ func localizationTests() throws {
     try check(L10n.languages.first == "en", "English must lead the language list")
     try check(Set(L10n.languages).count == L10n.languages.count, "A language is listed twice")
     try check(declared == L10n.languages, "Info.plist must declare exactly the compiled languages")
-    for (preferred, expected) in [("fr-CH", "fr"), ("de-AT", "de"), ("es-ES", "es"), ("zh-Hans-CN", "zh-Hans"),
-                                  ("tr-TR", "tr"), ("ru-RU", "ru"), ("ja-JP", "ja"), ("el-GR", "el"),
-                                  ("en-GB", "en")] {
+    for (preferred, expected) in [("fr-CH", "fr"), ("de-AT", "de"), ("it-CH", "it"), ("es-ES", "es"),
+                                  ("zh-Hans-CN", "zh-Hans"), ("tr-TR", "tr"), ("ru-RU", "ru"), ("ja-JP", "ja"),
+                                  ("el-GR", "el"), ("en-GB", "en")] {
         try check(Bundle.preferredLocalizations(from: L10n.languages, forPreferences: [preferred]).first == expected,
                   "A regional preference must select its language: " + preferred)
     }
@@ -42,8 +42,8 @@ func localizationTests() throws {
                       "Empty text or changed placeholders: " + language)
         }
     }
-    let cancel = ["fr": "Annuler", "de": "Abbrechen", "es": "Cancelar", "zh-Hans": "取消", "tr": "Vazgeç",
-                  "ru": "Отменить", "ja": "キャンセル", "el": "Ακύρωση"]
+    let cancel = ["fr": "Annuler", "de": "Abbrechen", "it": "Annulla", "es": "Cancelar", "zh-Hans": "取消",
+                  "tr": "Vazgeç", "ru": "Отменить", "ja": "キャンセル", "el": "Ακύρωση"]
     try check(Set(cancel.keys) == Set(L10n.languages.dropFirst()), "A language has no lookup check")
     for (language, word) in cancel {
         try check(L10n.string("Cancel", in: language) == word, "Lookup returned other text: " + language)

@@ -21,8 +21,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = ROOT / 'tools/native-macos'
 LITERAL = r'"((?:[^"\\\n]|\\.)*)"'
-VARIABLES = {'fr': 'french', 'de': 'german', 'es': 'spanish', 'zh-Hans': 'chinese', 'tr': 'turkish',
-             'ru': 'russian', 'ja': 'japanese', 'el': 'greek'}
+VARIABLES = {'fr': 'french', 'de': 'german', 'it': 'italian', 'es': 'spanish', 'zh-Hans': 'chinese',
+             'tr': 'turkish', 'ru': 'russian', 'ja': 'japanese', 'el': 'greek'}
 VIEWS = ('Views.swift', 'AdvancedView.swift', 'MonitoringViews.swift', 'ProcessInspector.swift',
          'Background.swift', 'App.swift')
 
