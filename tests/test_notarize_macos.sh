@@ -5,8 +5,8 @@ cd "$(dirname "$0")/.."
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 mkdir "$root/bin" "$root/scripts"
-cp scripts/notarize-macos.sh scripts/apple-keychain.sh scripts/stage-apple-release.sh \
-    scripts/merge-macos-universal.sh "$root/scripts/"
+cp scripts/notarize-macos.sh scripts/apple-keychain.sh scripts/apple_signing_lib.sh \
+    scripts/stage-apple-release.sh scripts/merge-macos-universal.sh "$root/scripts/"
 cd "$root"
 export APPLE_KEYCHAIN="$PWD/mock keychain" APPLE_TEAM_ID=FAKETEAM01
 export APPLE_SIGN_ID=AAAA0000BBBB1111CCCC2222DDDD3333EEEE4444
@@ -409,7 +409,9 @@ SH
 export ARCH=x86_64 RUNNER_TEMP=$root DNSP_APPLE_MODE=sign
 export GITHUB_ACTIONS=true GITHUB_SHA=TESTHEAD GITHUB_REF_PROTECTED=true
 export GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REPOSITORY=fantuz/DNSProxy GITHUB_REF=refs/heads/master
-export APPLE_CERTIFICATE_P12=fake APPLE_CERTIFICATE_PASSWORD=dummy
+# The mock base64 passes its input through, so the fixtures have the decoded
+# shape the keychain step checks: a first byte of 0x30 and a PEM key.
+export APPLE_CERTIFICATE_P12=0fake APPLE_CERTIFICATE_PASSWORD=dummy
 export LISTED_ID=$APPLE_SIGN_ID LISTED_KIND='Developer ID Application'
 export APPLE_SIGN_ID=$(echo "$LISTED_ID" | tr 'A-F' 'a-f')
 : > "$LOG"
@@ -425,7 +427,8 @@ done
 echo 'PASS temporary keychain, mixed-case fingerprint, wrong ID and wrong identity type'
 
 export GITHUB_EVENT_NAME=push DNSP_APPLE_MODE=notarize
-export APPLE_API_ISSUER=dummy APPLE_API_KEY_ID=dummy APPLE_API_KEY_P8=dummy
+export APPLE_API_ISSUER=dummy APPLE_API_KEY_ID=dummy
+export APPLE_API_KEY_P8=$'-----BEGIN PRIVATE KEY-----\ndummy\n-----END PRIVATE KEY-----'
 : > "$LOG"
 if bash scripts/apple-keychain.sh; then exit 1; fi
 export DNSP_APPLE_RELEASE=wrong
