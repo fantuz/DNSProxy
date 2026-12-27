@@ -717,6 +717,9 @@ Falló la exportación: {0}
 Monitor collection failed: {0}
 Falló la recogida del monitor: {0}
 
+● {0} incoming queries since last sample
+● {0} consultas entrantes desde la última muestra
+
 ○ Idle · no incoming queries since last sample
 ○ Inactivo · sin consultas entrantes desde la última muestra
 

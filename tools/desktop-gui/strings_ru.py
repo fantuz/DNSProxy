@@ -717,6 +717,9 @@ Export failed: {0}
 Monitor collection failed: {0}
 Сбой сбора данных монитора: {0}
 
+● {0} incoming queries since last sample
+● Входящих запросов с последнего замера: {0}
+
 ○ Idle · no incoming queries since last sample
 ○ Простой · с последнего замера входящих запросов не было
 

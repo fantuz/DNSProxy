@@ -717,6 +717,9 @@ Dışa aktarma başarısız: {0}
 Monitor collection failed: {0}
 İzleyici veri toplama başarısız: {0}
 
+● {0} incoming queries since last sample
+● Son örnekten beri {0} gelen sorgu
+
 ○ Idle · no incoming queries since last sample
 ○ Boşta · son örnekten beri gelen sorgu yok
 

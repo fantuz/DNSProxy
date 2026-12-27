@@ -717,6 +717,9 @@ Export fehlgeschlagen: {0}
 Monitor collection failed: {0}
 Erfassung des Monitors fehlgeschlagen: {0}
 
+● {0} incoming queries since last sample
+● {0} eingehende Anfragen seit der letzten Messung
+
 ○ Idle · no incoming queries since last sample
 ○ Leerlauf · keine eingehenden Anfragen seit der letzten Messung
 

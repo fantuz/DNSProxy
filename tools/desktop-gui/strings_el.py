@@ -717,6 +717,9 @@ Export failed: {0}
 Monitor collection failed: {0}
 Η συλλογή δεδομένων παρακολούθησης απέτυχε: {0}
 
+● {0} incoming queries since last sample
+● {0} εισερχόμενα ερωτήματα από το τελευταίο δείγμα
+
 ○ Idle · no incoming queries since last sample
 ○ Αδρανές · κανένα εισερχόμενο ερώτημα από το τελευταίο δείγμα
 

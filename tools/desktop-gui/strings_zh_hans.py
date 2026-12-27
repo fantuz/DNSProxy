@@ -717,6 +717,9 @@ Export failed: {0}
 Monitor collection failed: {0}
 监视器采集失败：{0}
 
+● {0} incoming queries since last sample
+● 自上次采样以来有 {0} 次传入查询
+
 ○ Idle · no incoming queries since last sample
 ○ 空闲 · 自上次采样以来没有传入查询
 

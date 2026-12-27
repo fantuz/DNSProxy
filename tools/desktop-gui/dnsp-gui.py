@@ -1967,7 +1967,7 @@ def build_application(options):
                 if not metrics
                 else tr("Collecting baseline…")
                 if delta is None
-                else f"● {int(delta):,} incoming queries since last sample"
+                else tr("● {0} incoming queries since last sample", f"{int(delta):,}")
                 if delta
                 else tr("○ Idle · no incoming queries since last sample")
             )

@@ -717,6 +717,9 @@ Esportazione non riuscita: {0}
 Monitor collection failed: {0}
 Raccolta del monitor non riuscita: {0}
 
+● {0} incoming queries since last sample
+● {0} query in arrivo dall’ultimo campione
+
 ○ Idle · no incoming queries since last sample
 ○ Inattivo · nessuna query in arrivo dall’ultimo campione
 

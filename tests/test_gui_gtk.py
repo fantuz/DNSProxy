@@ -333,6 +333,48 @@ class GuiTests(unittest.TestCase):
                     bounds.get_y() + bounds.get_height(), status.get_y()
                 )
 
+    def test_window_text_follows_the_chosen_language(self):
+        import i18n
+
+        self.addCleanup(i18n.set_language, "en")
+        self.assertEqual(gui.arguments(["--language", "ja"]).language, "ja")
+        expected = {
+            "de": ("DNSProxy · Desktop-Monitor", "Jetzt aktualisieren", "Übersicht"),
+            "ja": ("DNSProxy · デスクトップモニタ", "今すぐ更新", "概要"),
+        }
+        for language, (title, refresh, overview) in expected.items():
+            self.window.close()
+            self.app.quit()
+            self.pump(0.05)
+            i18n.set_language(language)
+            self.app = gui.build_application(
+                gui.arguments(["--demo", "--interval", ".5", "--windowed"])
+            )
+            self.app.set_application_id(
+                "org.dnsproxy.LinuxMonitor.Test" + uuid.uuid4().hex
+            )
+            self.app.register(None)
+            self.app.activate()
+            self.window = self.app.window
+            self.assertEqual(self.window.get_title(), title)
+            self.assertEqual(self.window.refresh.get_label(), refresh)
+            tab = self.window.notebook.get_tab_label(
+                self.window.notebook.get_nth_page(0)
+            )
+            self.assertEqual(tab.get_text(), overview)
+            self.wait_for(
+                lambda: (
+                    self.window.snapshot is not None
+                    and self.window.values["rate"].get_text() != "—"
+                )
+            )
+            self.assertEqual(self.window.state_pill.get_text(), i18n.tr("DEMO"))
+            self.assertEqual(
+                self.window.status.get_text(), i18n.tr("DEMO · Receiving metrics")
+            )
+            self.assertNotIn("Receiving metrics", self.window.status.get_text())
+            self.screenshot(f"language-{language}-overview.png")
+
     def test_time_axis_gaps_and_balanced_panels(self):
         self.window.pause.set_active(True)
         self.wait_for(lambda: not self.window.busy)

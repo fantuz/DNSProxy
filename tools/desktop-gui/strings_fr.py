@@ -717,6 +717,9 @@ Export failed: {0}
 Monitor collection failed: {0}
 Échec de la collecte du moniteur : {0}
 
+● {0} incoming queries since last sample
+● {0} requêtes entrantes depuis le dernier échantillon
+
 ○ Idle · no incoming queries since last sample
 ○ Inactif · aucune requête entrante depuis le dernier échantillon
 

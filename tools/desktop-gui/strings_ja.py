@@ -717,6 +717,9 @@ Export failed: {0}
 Monitor collection failed: {0}
 モニタの収集に失敗しました：{0}
 
+● {0} incoming queries since last sample
+● 前回のサンプル以降の受信クエリ {0} 件
+
 ○ Idle · no incoming queries since last sample
 ○ アイドル · 前回のサンプル以降、受信クエリなし
 
