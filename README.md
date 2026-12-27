@@ -694,7 +694,8 @@ scrapes, with a **No fresh data** indication. The overview includes query-rate
 and latency histories, sampled QPS/load peaks, lifetime latency maxima, upstream
 HTTP/1/2/3 counters, cache and filtering statistics, and available process CPU,
 memory and uptime measurements. The instance picker selects among readable
-resolvers; service state is read separately from the service manager.
+resolvers; service state is read separately from the service manager. The
+window follows your language in [ten languages](docs/DESKTOP-GUI.md#languages).
 
 Startup settings distinguish explicit arguments from defaults when the process
 command line is readable. Grouped options configure a separate resolver owned

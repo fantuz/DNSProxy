@@ -7,6 +7,7 @@ The interaction follows the MIT-licensed entropy-service desktop options editor
 from dataclasses import replace
 import threading
 
+from i18n import N_, language, tr
 from launcher import endpoint_host, validate_policy
 
 from monitor import display_value
@@ -14,81 +15,84 @@ from monitor import display_value
 
 GROUPS = (
     (
-        "Local listeners",
+        N_("Local listeners"),
         (
-            ("binary", "Resolver executable", "file"),
-            ("listen", "Listen addresses (up to 8)", "lines"),
-            ("port", "DNS port", "text"),
-            ("metrics_port", "Metrics port", "text"),
+            ("binary", N_("Resolver executable"), "file"),
+            ("listen", N_("Listen addresses (up to 8)"), "lines"),
+            ("port", N_("DNS port"), "text"),
+            ("metrics_port", N_("Metrics port"), "text"),
         ),
-        (("metrics", "Enable loopback traffic metrics"),),
+        (("metrics", N_("Enable loopback traffic metrics")),),
     ),
     (
-        "Client access",
+        N_("Client access"),
         (
             (
                 "allow_clients",
-                "Allowed client networks (empty serves every source)",
+                N_("Allowed client networks (empty serves every source)"),
                 "lines",
             ),
             (
                 "max_inflight_per_source",
-                "Request slots per source (1–128)",
+                N_("Request slots per source (1–128)"),
                 "text",
             ),
         ),
         (),
     ),
     (
-        "DoH upstreams",
+        N_("DoH upstreams"),
         (
-            ("upstream", "Primary HTTPS URL", "url"),
-            ("bootstrap", "Primary bootstrap IPs", "text"),
-            ("backup", "Backup HTTPS URL", "url"),
-            ("backup_bootstrap", "Backup bootstrap IPs", "text"),
-            ("failover_primary_share", "Primary deadline share (1–99%)", "text"),
-            ("hedge_ms", "Parallel request delay (ms)", "text"),
-            ("ca_file", "Custom CA bundle", "file"),
+            ("upstream", N_("Primary HTTPS URL"), "url"),
+            ("bootstrap", N_("Primary bootstrap IPs"), "text"),
+            ("backup", N_("Backup HTTPS URL"), "url"),
+            ("backup_bootstrap", N_("Backup bootstrap IPs"), "text"),
+            ("failover_primary_share", N_("Primary deadline share (1–99%)"), "text"),
+            ("hedge_ms", N_("Parallel request delay (ms)"), "text"),
+            ("ca_file", N_("Custom CA bundle"), "file"),
         ),
         (
-            ("backup_enabled", "Enable backup upstream"),
-            ("hedge", "Delay and race backup requests"),
-            ("http3", "Prefer HTTP/3 with fallback"),
-            ("padding", "Pad EDNS requests"),
-            ("forward_ecs", "Forward client subnet (ECS) to the upstream"),
-            ("zero_doh_id", "Use transaction ID 0 for eligible DoH requests"),
+            ("backup_enabled", N_("Enable backup upstream")),
+            ("hedge", N_("Delay and race backup requests")),
+            ("http3", N_("Prefer HTTP/3 with fallback")),
+            ("padding", N_("Pad EDNS requests")),
+            ("forward_ecs", N_("Forward client subnet (ECS) to the upstream")),
+            ("zero_doh_id", N_("Use transaction ID 0 for eligible DoH requests")),
         ),
     ),
     (
-        "Cache and filtering",
+        N_("Cache and filtering"),
         (
-            ("cache_entries", "Cache entries", "text"),
-            ("serve_stale_seconds", "Stale answer window (1–259200 s)", "text"),
-            ("blocklist", "Blocklist files (one per line)", "files"),
-            ("allowlist", "Allowlist files (one per line)", "files"),
+            ("cache_entries", N_("Cache entries"), "text"),
+            ("serve_stale_seconds", N_("Stale answer window (1–259200 s)"), "text"),
+            ("blocklist", N_("Blocklist files (one per line)"), "files"),
+            ("allowlist", N_("Allowlist files (one per line)"), "files"),
             (
                 "block_response",
-                "Block response (refused / nxdomain / nodata / null)",
+                N_("Block response (refused / nxdomain / nodata / null)"),
                 "text",
             ),
-            ("blocklist_reload_ms", "File check interval (ms; 0 disables)", "text"),
+            ("blocklist_reload_ms", N_("File check interval (ms; 0 disables)"), "text"),
         ),
         (
-            ("cache", "Enable DNS cache"),
-            ("serve_stale", "Answer from expired cache entries when upstreams fail"),
-            ("filtering", "Enable domain filtering"),
+            ("cache", N_("Enable DNS cache")),
+            (
+                "serve_stale",
+                N_("Answer from expired cache entries when upstreams fail"),
+            ),
+            ("filtering", N_("Enable domain filtering")),
         ),
     ),
     (
-        "Connection limits and deadlines",
+        N_("Connection limits and deadlines"),
         (
-            ("max_host_connections", "Upstream connections (1–16)", "text"),
-            ("tcp_max_per_source", "TCP connections per source (1–128)", "text"),
-            ("tcp_idle_ms", "TCP idle timeout (ms)", "text"),
-            ("tcp_io_ms", "TCP read/write deadline (ms)", "text"),
-            ("doh_connect_ms", "DoH connection deadline (ms)", "text"),
-            ("doh_timeout_ms", "DoH total deadline (ms)", "text"),
-            ("udp_reply_max", "UDP reply ceiling (512–4096 bytes)", "text"),
+            ("max_host_connections", N_("Upstream connections (1–16)"), "text"),
+            ("tcp_max_per_source", N_("TCP connections per source (1–128)"), "text"),
+            ("tcp_idle_ms", N_("TCP idle timeout (ms)"), "text"),
+            ("tcp_io_ms", N_("TCP read/write deadline (ms)"), "text"),
+            ("doh_connect_ms", N_("DoH connection deadline (ms)"), "text"),
+            ("doh_timeout_ms", N_("DoH total deadline (ms)"), "text"),
+            ("udp_reply_max", N_("UDP reply ceiling (512–4096 bytes)"), "text"),
         ),
         (),
     ),
@@ -140,7 +144,7 @@ def create_settings_window(parent, config, on_apply, Gtk):
     class SettingsWindow(Gtk.Window):
         def __init__(self):
             super().__init__(
-                title="DNSProxy · Resolver options",
+                title=tr("DNSProxy · Resolver options"),
                 transient_for=parent,
                 modal=True,
                 destroy_with_parent=True,
@@ -161,7 +165,9 @@ def create_settings_window(parent, config, on_apply, Gtk):
                 getattr(body, "set_margin_" + side)(16)
             self.set_child(body)
             hint = Gtk.Label(
-                label="Settings apply to the next resolver started by this window. Existing services and adapter DNS are unchanged.",
+                label=tr(
+                    "Settings apply to the next resolver started by this window. Existing services and adapter DNS are unchanged."
+                ),
                 xalign=0,
                 wrap=True,
             )
@@ -176,12 +182,12 @@ def create_settings_window(parent, config, on_apply, Gtk):
             for title, entries, switches in GROUPS:
                 group = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
                 group.add_css_class("info-panel")
-                heading = Gtk.Label(label=title, xalign=0)
+                heading = Gtk.Label(label=tr(title), xalign=0)
                 heading.add_css_class("section-heading")
                 group.append(heading)
                 grid = Gtk.Grid(column_spacing=16, row_spacing=10, hexpand=True)
                 for row, (key, caption, kind) in enumerate(entries):
-                    label = Gtk.Label(label=caption, xalign=0, wrap=True)
+                    label = Gtk.Label(label=tr(caption), xalign=0, wrap=True)
                     label.set_max_width_chars(23)
                     entry = (
                         MultilineField()
@@ -198,16 +204,20 @@ def create_settings_window(parent, config, on_apply, Gtk):
                         widget.set_max_content_height(112)
                         widget.set_child(entry)
                         entry.set_tooltip_text(
-                            "One complete file path per line. Spaces are part of the path; Browse appends a file."
+                            tr(
+                                "One complete file path per line. Spaces are part of the path; Browse appends a file."
+                            )
                             if kind == "files"
-                            else "One numeric IPv4 or IPv6 address per line; commas are also accepted."
+                            else tr(
+                                "One numeric IPv4 or IPv6 address per line; commas are also accepted."
+                            )
                         )
                     label.set_mnemonic_widget(entry)
                     grid.attach(label, 0, row, 1, 1)
                     if kind in {"file", "files"}:
                         field = Gtk.Box(spacing=6, hexpand=True)
                         field.append(widget)
-                        browse = Gtk.Button(label="Browse…")
+                        browse = Gtk.Button(label=tr("Browse…"))
                         browse.connect(
                             "clicked",
                             lambda _button,
@@ -223,19 +233,27 @@ def create_settings_window(parent, config, on_apply, Gtk):
                         grid.attach(widget, 1, row, 1, 1)
                     if kind == "url":
                         entry.set_tooltip_text(
-                            "Saved credentials, query parameters and fragments are hidden. Leaving this field unchanged retains the original full URL; editing it replaces that URL."
+                            tr(
+                                "Saved credentials, query parameters and fragments are hidden. Leaving this field unchanged retains the original full URL; editing it replaces that URL."
+                            )
                         )
                     if key == "allow_clients":
                         entry.set_tooltip_text(
-                            "One numeric ADDRESS or ADDRESS/PREFIX per line (up to 64). When set, loopback is not implied: add 127.0.0.0/8 and ::1 to keep local clients."
+                            tr(
+                                "One numeric ADDRESS or ADDRESS/PREFIX per line (up to 64). When set, loopback is not implied: add 127.0.0.0/8 and ::1 to keep local clients."
+                            )
                         )
                     if key == "failover_primary_share":
                         entry.set_tooltip_text(
-                            "Used only with a backup upstream. A larger percentage leaves less time for the backup after a slow primary attempt."
+                            tr(
+                                "Used only with a backup upstream. A larger percentage leaves less time for the backup after a slow primary attempt."
+                            )
                         )
                     if key in ("bootstrap", "backup_bootstrap"):
                         entry.set_tooltip_text(
-                            "Enter up to eight numeric IPs separated by commas. Changing the provider hostname clears the previous list unless edited."
+                            tr(
+                                "Enter up to eight numeric IPs separated by commas. Changing the provider hostname clears the previous list unless edited."
+                            )
                         )
                         entry.connect(
                             "changed",
@@ -244,21 +262,21 @@ def create_settings_window(parent, config, on_apply, Gtk):
                     self.entries[key] = self.controls[key] = entry
                 group.append(grid)
                 for key, caption in switches:
-                    check = Gtk.CheckButton(label=caption)
+                    check = Gtk.CheckButton(label=tr(caption))
                     group.append(check)
                     self.checks[key] = self.controls[key] = check
                 form.append(group)
             self.status_label = Gtk.Label(xalign=0, wrap=True, selectable=True)
             body.append(self.status_label)
             buttons = Gtk.Box(spacing=8)
-            reset = self.reset_button = Gtk.Button(label="Reset changes")
+            reset = self.reset_button = Gtk.Button(label=tr("Reset changes"))
             reset.connect("clicked", lambda *_: self.reset())
             buttons.append(reset)
             buttons.append(Gtk.Box(hexpand=True))
-            close = Gtk.Button(label="Close")
+            close = Gtk.Button(label=tr("Close"))
             close.connect("clicked", lambda *_: self.close())
             buttons.append(close)
-            self.apply_button = Gtk.Button(label="Validate and apply")
+            self.apply_button = Gtk.Button(label=tr("Validate and apply"))
             self.apply_button.add_css_class("suggested-action")
             self.apply_button.connect("clicked", self.apply)
             buttons.append(self.apply_button)
@@ -300,7 +318,7 @@ def create_settings_window(parent, config, on_apply, Gtk):
                     raise ValueError(error)
                 on_apply(changed)
             except (ValueError, OSError) as failure:
-                self.status_label.set_text(str(failure))
+                self.status_label.set_text(tr(str(failure)))
                 self.status_label.add_css_class("error")
                 return
             self.config = changed
@@ -315,7 +333,7 @@ def create_settings_window(parent, config, on_apply, Gtk):
                 changed = self.draft()
                 command = changed.argv(check_blocklists=changed.filtering)
             except (ValueError, OSError) as error:
-                self.status_label.set_text(str(error))
+                self.status_label.set_text(tr(str(error)))
                 self.status_label.add_css_class("error")
                 return
             if not changed.filtering:
@@ -326,7 +344,7 @@ def create_settings_window(parent, config, on_apply, Gtk):
             self.apply_button.set_sensitive(False)
             self.reset_button.set_sensitive(False)
             self.status_label.remove_css_class("error")
-            self.status_label.set_text("Checking policy files with the resolver…")
+            self.status_label.set_text(tr("Checking policy files with the resolver…"))
 
             def finished(error):
                 if self.policy_check is cancel:
@@ -359,11 +377,14 @@ def create_settings_window(parent, config, on_apply, Gtk):
                 self.chooser.show()
                 return
             chooser = Gtk.FileChooserNative.new(
-                "Select " + caption.lower(),
+                # English keeps its lowercase caption; other languages keep their own capitals.
+                tr(
+                    "Select {0}", caption.lower() if language() == "en" else tr(caption)
+                ),
                 self,
                 Gtk.FileChooserAction.OPEN,
-                "Select",
-                "Cancel",
+                tr("Select"),
+                tr("Cancel"),
             )
             self.chooser = chooser
 

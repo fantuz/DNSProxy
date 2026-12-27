@@ -151,6 +151,34 @@ headline values flash briefly when they change. GTK's *enable animations*
 setting turns the flash off. The automated tests check at least 4.5:1 contrast
 for text and 3:1 for the chart line in both palettes.
 
+## Languages
+
+The desktop monitor on Linux and Windows is available in English, French,
+German, Italian, Spanish, Simplified Chinese, Turkish, Russian, Japanese and
+Greek, the same ten as the [Mac app](MACOS-GUI.md#languages).
+
+- On Linux it follows `LANGUAGE`, then `LC_ALL`, `LC_MESSAGES` and `LANG`. On
+  Windows it follows the display language of your account. A language it does
+  not have shows English.
+- `dnsp-gui --language de` chooses a language for one run. The codes are
+  `en`, `fr`, `de`, `it`, `es`, `zh-Hans`, `tr`, `ru`, `ja` and `el`. Setting
+  `DNSP_GUI_LANGUAGE` does the same for a launcher or desktop entry.
+- Translated: the window, its tabs, labels, explanations and status lines,
+  the resolver options window and its checks.
+- English in every language: `--help`, the resolver's own log, exported
+  reports, captions drawn inside the charts, and rare error details from the
+  operating system or the metrics parser. Protocol names, DNS reply codes,
+  option names such as `--pid` and file paths stay as written.
+- The translations were produced by machine and have not yet been reviewed
+  by native speakers. Corrections are welcome. Each language is one module,
+  `tools/desktop-gui/strings_<language>.py`, with the English text on one
+  line and its translation on the next. Run `python3 tests/test_gui_i18n.py`
+  after a change. It checks that every language has every text, with the same
+  values, numbers and technical terms. It cannot judge wording.
+- Chinese and Japanese need a font that covers those scripts. Windows and
+  most Linux desktops have one. A minimal Linux install may show boxes until
+  a CJK font package is installed.
+
 ## Interval monitoring and diagnostics
 
 The overview's **Recent interval** panel separates current upstream failure,

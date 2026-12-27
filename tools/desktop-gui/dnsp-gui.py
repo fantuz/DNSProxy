@@ -15,6 +15,7 @@ import time
 sys.dont_write_bytecode = True
 
 import appearance  # noqa: E402
+from i18n import LANGUAGES, N_, set_language, tr  # noqa: E402
 from chart import draw as draw_chart, scale_ceiling  # noqa: E402
 from telemetry import TelemetryWindow, diagnostic_report  # noqa: E402
 
@@ -77,6 +78,11 @@ def arguments(argv=None):
         choices=appearance.MODES,
         help="Appearance for this run only; Preferences saves the usual choice",
     )
+    parser.add_argument(
+        "--language",
+        choices=LANGUAGES,
+        help="Interface language for this run (default: the system language)",
+    )
     options = parser.parse_args(argv)
     if options.pid is not None and options.pid <= 0:
         parser.error("--pid must be positive")
@@ -120,7 +126,7 @@ def build_application(options):
 
     class Window(Gtk.ApplicationWindow):
         def __init__(self, app):
-            super().__init__(application=app, title="DNSProxy · Desktop monitor")
+            super().__init__(application=app, title=tr("DNSProxy · Desktop monitor"))
             self.set_default_size(1120, 920)
             self.collector = (
                 DemoCollector()
@@ -191,9 +197,9 @@ def build_application(options):
             self.action_strip = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             self.action_strip.add_css_class("info-panel")
             root.append(self.action_strip)
-            self.state_pill = Gtk.Label(label="CONNECTING", valign=Gtk.Align.CENTER)
+            self.state_pill = Gtk.Label(label=tr("CONNECTING"), valign=Gtk.Align.CENTER)
             self.state_pill.add_css_class("state-pill")
-            self.status = self.label("Connecting…", "title-3")
+            self.status = self.label(tr("Connecting…"), "title-3")
             self.status.set_wrap(True)
             self.status.set_hexpand(True)
             status_row = Gtk.Box(spacing=12)
@@ -213,45 +219,45 @@ def build_application(options):
             self.action_strip.append(command_groups)
             monitoring_commands, resolver_commands = (
                 self.add_command_group(command_groups, title)
-                for title in ("Monitor", "GUI-owned resolver")
+                for title in (tr("Monitor"), tr("GUI-owned resolver"))
             )
-            self.pause = Gtk.ToggleButton(label="Pause")
+            self.pause = Gtk.ToggleButton(label=tr("Pause"))
             self.pause.set_tooltip_text(
-                "Pause automatic sampling; Refresh now still takes one sample"
+                tr("Pause automatic sampling; Refresh now still takes one sample")
             )
             self.pause.connect("toggled", self.pause_changed)
             monitoring_commands.append(self.pause)
-            self.refresh = Gtk.Button(label="Refresh now")
+            self.refresh = Gtk.Button(label=tr("Refresh now"))
             self.refresh.connect("clicked", lambda *_: self.request_sample(force=True))
             monitoring_commands.append(self.refresh)
-            self.options_button = Gtk.Button(label="Resolver options…")
+            self.options_button = Gtk.Button(label=tr("Resolver options…"))
             self.options_button.connect("clicked", self.open_settings)
             resolver_commands.append(self.options_button)
-            self.start_button = Gtk.Button(label="Start resolver")
+            self.start_button = Gtk.Button(label=tr("Start resolver"))
             self.start_button.add_css_class("suggested-action")
             self.start_button.set_tooltip_text(
-                "Start a separate resolver owned by this window"
+                tr("Start a separate resolver owned by this window")
             )
             self.start_button.set_sensitive(not options.demo)
             self.start_button.connect("clicked", self.start_resolver)
             resolver_commands.append(self.start_button)
-            self.stop_button = Gtk.Button(label="Stop launched resolver")
+            self.stop_button = Gtk.Button(label=tr("Stop launched resolver"))
             self.stop_button.set_sensitive(False)
             self.stop_button.connect("clicked", self.stop_resolver)
             resolver_commands.append(self.stop_button)
             self.launch_status = self.label(
-                "Demo mode · resolver launch is disabled"
+                tr("Demo mode · resolver launch is disabled")
                 if options.demo
-                else "Ready · options apply to the next GUI-owned resolver",
+                else tr("Ready · options apply to the next GUI-owned resolver"),
                 "dim-label",
             )
             self.launch_status.set_wrap(True)
             self.action_strip.append(self.launch_status)
-            self.detail = self.label("Detecting local DNSProxy")
+            self.detail = self.label(tr("Detecting local DNSProxy"))
             self.detail.set_wrap(True)
             self.action_strip.append(self.detail)
 
-            self.connection_expander = Gtk.Expander(label="Monitoring connection")
+            self.connection_expander = Gtk.Expander(label=tr("Monitoring connection"))
             self.connection_expander.set_expanded(options.metrics_port is not None)
             self.connection_expander.set_visible(not options.demo)
             self.action_strip.append(self.connection_expander)
@@ -260,41 +266,45 @@ def build_application(options):
             self.connection_panel = connection
             self.connection_expander.set_child(connection)
             picker = Gtk.Box(spacing=12)
-            picker.append(self.label("Resolver instance"))
+            picker.append(self.label(tr("Resolver instance")))
             self.instance_selector = Gtk.DropDown.new_from_strings(
-                ["Automatic selection"]
+                [tr("Automatic selection")]
             )
             self.instance_selector.set_hexpand(True)
             self.instance_selector.set_sensitive(not options.demo)
             self.instance_selector.connect("notify::selected", self.instance_changed)
             picker.append(self.instance_selector)
-            reconnect = Gtk.Button(label="Reconnect")
+            reconnect = Gtk.Button(label=tr("Reconnect"))
             reconnect.set_sensitive(not options.demo)
             reconnect.connect("clicked", lambda *_: self.instance_changed(force=True))
             picker.append(reconnect)
             connection.append(picker)
             endpoint = Gtk.Box(spacing=12)
-            endpoint.append(self.label("Local metrics port"))
+            endpoint.append(self.label(tr("Local metrics port")))
             self.metrics_entry = Gtk.Entry(hexpand=True)
-            self.metrics_entry.set_placeholder_text("Automatic, or 9090")
+            self.metrics_entry.set_placeholder_text(tr("Automatic, or 9090"))
             self.metrics_entry.set_text(str(options.metrics_port or ""))
             self.metrics_entry.set_tooltip_text(
-                "Read only 127.0.0.1:PORT/metrics. Enable loopback metrics on an existing service explicitly, or use Start resolver."
+                tr(
+                    "Read only 127.0.0.1:PORT/metrics. Enable loopback metrics on an existing service explicitly, or use Start resolver."
+                )
             )
             endpoint.append(self.metrics_entry)
-            self.connect_button = Gtk.Button(label="Connect")
+            self.connect_button = Gtk.Button(label=tr("Connect"))
             self.reconnect_control = self.connect_button
             self.connect_button.set_sensitive(not options.demo)
             self.connect_button.connect("clicked", self.connect_metrics)
             endpoint.append(self.connect_button)
-            self.disconnect_button = Gtk.Button(label="Disconnect")
+            self.disconnect_button = Gtk.Button(label=tr("Disconnect"))
             self.disconnect_button.set_sensitive(not options.demo)
             self.disconnect_button.connect("clicked", self.disconnect_metrics)
             endpoint.append(self.disconnect_button)
             connection.append(endpoint)
             if options.demo:
                 warning = self.label(
-                    "DEMO · All values are synthetic. No DNS requests or listeners are created.",
+                    tr(
+                        "DEMO · All values are synthetic. No DNS requests or listeners are created."
+                    ),
                     "warning",
                 )
                 warning.set_wrap(True)
@@ -310,10 +320,10 @@ def build_application(options):
             cards = Gtk.Grid(column_spacing=12, row_spacing=12, column_homogeneous=True)
             for col, (key, title) in enumerate(
                 (
-                    ("rate", "Queries / second"),
-                    ("peak_qps", "Peak sampled QPS"),
-                    ("satisfied", "Satisfied queries"),
-                    ("latency", "Mean upstream time"),
+                    ("rate", tr("Queries / second")),
+                    ("peak_qps", tr("Peak sampled QPS")),
+                    ("satisfied", tr("Satisfied queries")),
+                    ("latency", tr("Mean upstream time")),
                 )
             ):
                 box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
@@ -331,40 +341,44 @@ def build_application(options):
             self.metric_cards = cards
             overview.append(cards)
             interval_health = self.group(
-                "Recent interval · client replies and upstream attempts",
+                tr("Recent interval · client replies and upstream attempts"),
                 [
-                    ("health_answers", "NOERROR / NXDOMAIN"),
-                    ("health_errors", "SERVFAIL / REFUSED"),
-                    ("health_failure", "Failed upstream attempts"),
-                    ("health_cache", "Cache hit ratio"),
-                    ("health_reuse", "Reused upstream attempts"),
+                    ("health_answers", tr("NOERROR / NXDOMAIN")),
+                    ("health_errors", tr("SERVFAIL / REFUSED")),
+                    ("health_failure", tr("Failed upstream attempts")),
+                    ("health_cache", tr("Cache hit ratio")),
+                    ("health_reuse", tr("Reused upstream attempts")),
                 ],
             )
             self.chart_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
             self.chart_panel.add_css_class("info-panel")
             chart_heading = Gtk.Box(spacing=12)
-            title = self.label("Query activity", "section-heading")
+            title = self.label(tr("Query activity"), "section-heading")
             title.set_hexpand(True)
             chart_heading.append(title)
             self.query_series = Gtk.DropDown.new_from_strings(
-                ["All queries", "UDP", "TCP"]
+                [tr("All queries"), "UDP", "TCP"]
             )
             self.chart_series = self.query_series
             self.query_series.connect("notify::selected", self.chart_series_changed)
             chart_heading.append(self.query_series)
-            chart_heading.append(self.label("QUERIES / SECOND", "dim-label"))
+            chart_heading.append(self.label(tr("QUERIES / SECOND"), "dim-label"))
             self.chart_panel.append(chart_heading)
-            self.activity = self.label("Waiting for the first sample")
+            self.activity = self.label(tr("Waiting for the first sample"))
             self.chart_panel.append(self.activity)
             self.chart = Gtk.DrawingArea()
             self.chart.set_content_height(200)
             self.chart.set_hexpand(True)
             self.chart.set_draw_func(self.draw_history)
             self.chart.set_tooltip_text(
-                "Observed query rates against elapsed time. Gaps separate paused or failed sampling; no synthetic points are inserted."
+                tr(
+                    "Observed query rates against elapsed time. Gaps separate paused or failed sampling; no synthetic points are inserted."
+                )
             )
             self.chart_panel.append(self.chart)
-            self.chart_scale = self.label("Waiting for activity history", "dim-label")
+            self.chart_scale = self.label(
+                tr("Waiting for activity history"), "dim-label"
+            )
             self.chart_panel.append(self.chart_scale)
             self.charts_grid = Gtk.FlowBox(
                 column_spacing=16,
@@ -388,19 +402,19 @@ def build_application(options):
             )
             self.latency_panel.add_css_class("info-panel")
             latency_heading = Gtk.Box(spacing=12)
-            latency_heading.append(self.label("Latency history", "section-heading"))
+            latency_heading.append(self.label(tr("Latency history"), "section-heading"))
             latency_heading.append(Gtk.Box(hexpand=True))
             self.latency_series = Gtk.DropDown.new_from_strings(
-                ["Client reply p95", "Upstream attempt p95"]
+                [tr("Client reply p95"), tr("Upstream attempt p95")]
             )
             self.latency_series.connect(
                 "notify::selected", lambda *_: self.latency_chart.queue_draw()
             )
             latency_heading.append(self.latency_series)
-            latency_heading.append(self.label("MILLISECONDS", "dim-label"))
+            latency_heading.append(self.label(tr("MILLISECONDS"), "dim-label"))
             self.latency_panel.append(latency_heading)
             self.latency_activity = self.label(
-                "Estimated p95 · recent sampling window", "dim-label"
+                tr("Estimated p95 · recent sampling window"), "dim-label"
             )
             self.latency_activity.set_wrap(True)
             self.latency_panel.append(self.latency_activity)
@@ -408,10 +422,14 @@ def build_application(options):
             self.latency_chart.set_content_height(160)
             self.latency_chart.set_draw_func(self.draw_latency_history)
             self.latency_chart.set_tooltip_text(
-                "p95 estimates from bounded histogram buckets over the recent sampling window. Missing data and pauses create gaps; these are not individual request traces."
+                tr(
+                    "p95 estimates from bounded histogram buckets over the recent sampling window. Missing data and pauses create gaps; these are not individual request traces."
+                )
             )
             self.latency_panel.append(self.latency_chart)
-            self.latency_scale = self.label("Waiting for timing samples", "dim-label")
+            self.latency_scale = self.label(
+                tr("Waiting for timing samples"), "dim-label"
+            )
             self.latency_scale.set_wrap(True)
             self.latency_scale.set_max_width_chars(45)
             self.latency_panel.append(self.latency_scale)
@@ -422,10 +440,13 @@ def build_application(options):
             overview.append(interval_health)
             overview.append(
                 self.group(
-                    "Estimated latency · last 60 sampling intervals",
+                    tr("Estimated latency · last 60 sampling intervals"),
                     [
-                        ("client_percentiles", "Client reply p50 / p95 / p99"),
-                        ("upstream_percentiles", "Completed attempt p50 / p95 / p99"),
+                        ("client_percentiles", tr("Client reply p50 / p95 / p99")),
+                        (
+                            "upstream_percentiles",
+                            tr("Completed attempt p50 / p95 / p99"),
+                        ),
                     ],
                 )
             )
@@ -436,64 +457,64 @@ def build_application(options):
             left, right = [], []
             left.append(
                 self.group(
-                    "DNS traffic",
+                    tr("DNS traffic"),
                     [
-                        ("udp", "UDP queries"),
-                        ("tcp", "TCP queries"),
-                        ("inflight", "In flight"),
-                        ("clients", "TCP clients"),
-                        ("coalesced", "Coalesced UDP queries"),
-                        ("invalid", "Invalid queries / responses"),
-                        ("overload", "Overload rejections"),
-                        ("truncated", "Truncated UDP replies"),
-                        ("peak_inflight", "Peak sampled in flight"),
-                        ("client_max", "Max client reply · daemon lifetime"),
+                        ("udp", tr("UDP queries")),
+                        ("tcp", tr("TCP queries")),
+                        ("inflight", tr("In flight")),
+                        ("clients", tr("TCP clients")),
+                        ("coalesced", tr("Coalesced UDP queries")),
+                        ("invalid", tr("Invalid queries / responses")),
+                        ("overload", tr("Overload rejections")),
+                        ("truncated", tr("Truncated UDP replies")),
+                        ("peak_inflight", tr("Peak sampled in flight")),
+                        ("client_max", tr("Max client reply · daemon lifetime")),
                     ],
                 )
             )
             left.append(
                 self.group(
-                    "Cache and filtering",
+                    tr("Cache and filtering"),
                     [
-                        ("cache", "Cache hits / misses"),
-                        ("cache_ratio", "Cache hit ratio"),
-                        ("blocked", "Blocked queries / aliases"),
-                        ("lists", "Deny / allow entries"),
-                        ("reload_errors", "Blocklist reload failures"),
+                        ("cache", tr("Cache hits / misses")),
+                        ("cache_ratio", tr("Cache hit ratio")),
+                        ("blocked", tr("Blocked queries / aliases")),
+                        ("lists", tr("Deny / allow entries")),
+                        ("reload_errors", tr("Blocklist reload failures")),
                     ],
                 )
             )
             right.append(
                 self.group(
-                    "DoH upstream",
+                    tr("DoH upstream"),
                     [
-                        ("requests", "Attempts"),
-                        ("upstream_ok", "Successful / failed attempts"),
-                        ("timeouts", "Timeouts"),
-                        ("upstream_max", "Max attempt · daemon lifetime"),
-                        ("failure_ratio", "Failed completed attempts"),
-                        ("reuse_ratio", "Reused attempts / completed attempts"),
-                        ("http", "HTTP/1 · HTTP/2 · HTTP/3 replies"),
-                        ("reuse", "Reused requests / new connections"),
-                        ("roles", "Primary / backup attempts"),
-                        ("hedges", "Parallel backups / backup wins"),
+                        ("requests", tr("Attempts")),
+                        ("upstream_ok", tr("Successful / failed attempts")),
+                        ("timeouts", tr("Timeouts")),
+                        ("upstream_max", tr("Max attempt · daemon lifetime")),
+                        ("failure_ratio", tr("Failed completed attempts")),
+                        ("reuse_ratio", tr("Reused attempts / completed attempts")),
+                        ("http", tr("HTTP/1 · HTTP/2 · HTTP/3 replies")),
+                        ("reuse", tr("Reused requests / new connections")),
+                        ("roles", tr("Primary / backup attempts")),
+                        ("hedges", tr("Parallel backups / backup wins")),
                     ],
                 )
             )
             right.append(
                 self.group(
-                    "Daemon load",
+                    tr("Daemon load"),
                     [
-                        ("cpu", "CPU (% of one core)"),
-                        ("peak_cpu", "Peak sampled CPU"),
-                        ("memory", "Resident memory"),
-                        ("peak_memory", "Peak sampled memory"),
-                        ("missed", "Missed traffic samples · session"),
-                        ("uptime", "Process uptime"),
-                        ("pid", "Process ID"),
-                        ("service", "Packaged system service"),
-                        ("build", "Daemon / libcurl version"),
-                        ("capabilities", "Built HTTP/2 · HTTP/3 support"),
+                        ("cpu", tr("CPU (% of one core)")),
+                        ("peak_cpu", tr("Peak sampled CPU")),
+                        ("memory", tr("Resident memory")),
+                        ("peak_memory", tr("Peak sampled memory")),
+                        ("missed", tr("Missed traffic samples · session")),
+                        ("uptime", tr("Process uptime")),
+                        ("pid", tr("Process ID")),
+                        ("service", tr("Packaged system service")),
+                        ("build", tr("Daemon / libcurl version")),
+                        ("capabilities", tr("Built HTTP/2 · HTTP/3 support")),
                     ],
                 )
             )
@@ -503,46 +524,64 @@ def build_application(options):
                 columns.attach(left_panel, 0, row, 1, 1)
                 columns.attach(right_panel, 1, row, 1, 1)
             overview.append(columns)
-            notebook.append_page(self.scroll(overview), self.label("Overview"))
+            notebook.append_page(self.scroll(overview), self.label(tr("Overview")))
             self.startup = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-            self.startup.append(self.label("Waiting for a readable DNSProxy process…"))
+            self.startup.append(
+                self.label(tr("Waiting for a readable DNSProxy process…"))
+            )
             notebook.append_page(
-                self.scroll(self.startup), self.label("Startup options")
+                self.scroll(self.startup), self.label(tr("Startup options"))
             )
             self.add_preferences(notebook)
             self.add_launcher(notebook)
             self.add_diagnostics(notebook)
             notes = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
             for text in (
-                "This monitor reads available native process/service status and the existing loopback /metrics listener. It does not change "
-                "a monitored service or system DNS. The Launch resolver tab can start a separate ordinary-user process.",
-                "Incoming-query activity is inferred from counter changes between samples. This is not a "
-                "packet capture: client addresses, query names and query contents are neither collected nor shown.",
-                "The HTTP version preference is a startup setting. Actual HTTP/1, HTTP/2 and HTTP/3 reply "
-                "counters show what libcurl used; preferring HTTP/3 does not prove that HTTP/3 was negotiated.",
-                "Mean upstream time is the lifetime mean across completed attempts, including failures. "
-                "Satisfied queries count complete NOERROR or NXDOMAIN replies written to client sockets; "
-                "truncated replies, other DNS errors and local policy blocks are excluded. "
-                "Attempts, client queries, coalesced queries and cache hits have different denominators.",
-                "Traffic bytes and system interface throughput are not exposed by the daemon. They are not estimated "
-                "from query counts. An unavailable metric is shown as a dash, rather than a zero.",
-                "Pause switches to on-demand sampling with Refresh now. Automatic polling also stops while the "
-                "window is unmapped. Closing the GUI stops its owned resolver; external daemons and services keep running.",
-                "Use the instance selector when several resolvers run. Service state is read independently "
-                "from the platform service manager and never changes the daemon. If process metadata is restricted, --metrics-port PORT offers "
-                "traffic-only monitoring without root privileges or inferred startup settings.",
-                "Percentiles are estimates interpolated from bounded histogram buckets over recent samples. "
-                "Client timings include complete UDP/TCP replies, cache hits, policy blocks and DNS errors. "
-                "Attempt timings include completed failures but exclude cancelled losing races. No query log is collected. "
-                "A dash means insufficient samples or an older daemon without histograms; above range means the final unbounded bucket.",
+                tr(
+                    "This monitor reads available native process/service status and the existing loopback /metrics listener. It does not change "
+                    "a monitored service or system DNS. The Launch resolver tab can start a separate ordinary-user process."
+                ),
+                tr(
+                    "Incoming-query activity is inferred from counter changes between samples. This is not a "
+                    "packet capture: client addresses, query names and query contents are neither collected nor shown."
+                ),
+                tr(
+                    "The HTTP version preference is a startup setting. Actual HTTP/1, HTTP/2 and HTTP/3 reply "
+                    "counters show what libcurl used; preferring HTTP/3 does not prove that HTTP/3 was negotiated."
+                ),
+                tr(
+                    "Mean upstream time is the lifetime mean across completed attempts, including failures. "
+                    "Satisfied queries count complete NOERROR or NXDOMAIN replies written to client sockets; "
+                    "truncated replies, other DNS errors and local policy blocks are excluded. "
+                    "Attempts, client queries, coalesced queries and cache hits have different denominators."
+                ),
+                tr(
+                    "Traffic bytes and system interface throughput are not exposed by the daemon. They are not estimated "
+                    "from query counts. An unavailable metric is shown as a dash, rather than a zero."
+                ),
+                tr(
+                    "Pause switches to on-demand sampling with Refresh now. Automatic polling also stops while the "
+                    "window is unmapped. Closing the GUI stops its owned resolver; external daemons and services keep running."
+                ),
+                tr(
+                    "Use the instance selector when several resolvers run. Service state is read independently "
+                    "from the platform service manager and never changes the daemon. If process metadata is restricted, --metrics-port PORT offers "
+                    "traffic-only monitoring without root privileges or inferred startup settings."
+                ),
+                tr(
+                    "Percentiles are estimates interpolated from bounded histogram buckets over recent samples. "
+                    "Client timings include complete UDP/TCP replies, cache hits, policy blocks and DNS errors. "
+                    "Attempt timings include completed failures but exclude cancelled losing races. No query log is collected. "
+                    "A dash means insufficient samples or an older daemon without histograms; above range means the final unbounded bucket."
+                ),
             ):
                 label = self.label(text)
                 label.set_wrap(True)
                 notes.append(label)
-            notebook.append_page(self.scroll(notes), self.label("How to read this"))
+            notebook.append_page(self.scroll(notes), self.label(tr("How to read this")))
             self.add_monitoring(notebook)
             self.freshness = self.label(
-                "Sampling every " + str(self.interval) + " s · Read only", "dim-label"
+                tr("Sampling every {0} s · Read only", self.interval), "dim-label"
             )
             self.freshness.set_wrap(True)
             root.append(self.freshness)
@@ -639,10 +678,20 @@ def build_application(options):
                 return
             self.apply_appearance(mode)
             self.appearance_note.set_text(
-                "Saved for this user account."
+                tr("Saved for this user account.")
                 if appearance.save_mode(mode)
-                else "Could not save this choice; it applies to this session only."
+                else tr("Could not save this choice; it applies to this session only.")
             )
+
+        # The state pill shows the state name in capitals, in the user's language.
+        (
+            N_("DISCONNECTED"),
+            N_("STALE"),
+            N_("PAUSED"),
+            N_("CONNECTING"),
+            N_("DEMO"),
+            N_("LIVE"),
+        )
 
         def current_state(self):
             if not self.monitor_connected:
@@ -662,7 +711,7 @@ def build_application(options):
                 if self.pill_state:
                     self.state_pill.remove_css_class(self.pill_state)
                 self.state_pill.add_css_class(state)
-                self.state_pill.set_text(state.upper())
+                self.state_pill.set_text(tr(state.upper()))
                 self.pill_state = state
             animate = Gtk.Settings.get_default().get_property("gtk-enable-animations")
             for key in ("rate", "peak_qps", "satisfied", "latency"):
@@ -722,83 +771,88 @@ def build_application(options):
             page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
             self.monitoring_page = page
             note = self.label(
-                "Recent interval values use changes between consecutive successful samples. "
-                "Idle ratios and unsupported metrics appear as a dash. Capacity and policy "
-                "values describe the latest sample; overview totals describe daemon lifetime."
+                tr(
+                    "Recent interval values use changes between consecutive successful samples. "
+                    "Idle ratios and unsupported metrics appear as a dash. Capacity and policy "
+                    "values describe the latest sample; overview totals describe daemon lifetime."
+                )
             )
             note.set_wrap(True)
             page.append(note)
             sections = (
                 (
-                    "Sample health",
+                    tr("Sample health"),
                     [
-                        ("sample_state", "Interval status"),
-                        ("sample_elapsed", "Observed interval"),
-                        ("sample_age", "Last good sample age"),
-                        ("collection_ms", "Collection duration"),
-                        ("sample_resets", "Detected resets · session"),
+                        ("sample_state", tr("Interval status")),
+                        ("sample_elapsed", tr("Observed interval")),
+                        ("sample_age", tr("Last good sample age")),
+                        ("collection_ms", tr("Collection duration")),
+                        ("sample_resets", tr("Detected resets · session")),
                     ],
                 ),
                 (
-                    "Completed upstream attempts · recent interval",
+                    tr("Completed upstream attempts · recent interval"),
                     [
-                        ("recent_completed", "Completed attempts"),
-                        ("recent_success", "Successful attempts"),
-                        ("recent_failure", "Failed attempts"),
-                        ("recent_timeout", "Timeouts / completed attempts"),
-                        ("recent_reuse", "Reused / completed attempts"),
-                        ("recent_http", "HTTP/1 · HTTP/2 · HTTP/3 replies"),
+                        ("recent_completed", tr("Completed attempts")),
+                        ("recent_success", tr("Successful attempts")),
+                        ("recent_failure", tr("Failed attempts")),
+                        ("recent_timeout", tr("Timeouts / completed attempts")),
+                        ("recent_reuse", tr("Reused / completed attempts")),
+                        ("recent_http", tr("HTTP/1 · HTTP/2 · HTTP/3 replies")),
                     ],
                 ),
                 (
-                    "Client DNS replies · recent interval",
+                    tr("Client DNS replies · recent interval"),
                     [
-                        ("recent_answers", "NOERROR / NXDOMAIN"),
-                        ("recent_dns_errors", "SERVFAIL / REFUSED"),
-                        ("recent_dns_other", "FORMERR / NOTIMP / BADVERS / Other"),
+                        ("recent_answers", tr("NOERROR / NXDOMAIN")),
+                        ("recent_dns_errors", tr("SERVFAIL / REFUSED")),
+                        ("recent_dns_other", tr("FORMERR / NOTIMP / BADVERS / Other")),
                     ],
                 ),
                 (
-                    "Endpoints and transfer phases · recent interval",
+                    tr("Endpoints and transfer phases · recent interval"),
                     [
-                        ("recent_primary", "Primary attempts / replies / failures"),
-                        ("recent_backup", "Backup attempts / replies / failures"),
-                        ("recent_wins", "Primary / backup race wins"),
-                        ("recent_hedges", "Hedges started / suppressed / cancelled"),
-                        ("recent_queue", "Mean queue time"),
-                        ("recent_tls", "Mean TLS time"),
-                        ("recent_first_byte", "Mean time to first byte"),
+                        ("recent_primary", tr("Primary attempts / replies / failures")),
+                        ("recent_backup", tr("Backup attempts / replies / failures")),
+                        ("recent_wins", tr("Primary / backup race wins")),
+                        (
+                            "recent_hedges",
+                            tr("Hedges started / suppressed / cancelled"),
+                        ),
+                        ("recent_queue", tr("Mean queue time")),
+                        ("recent_tls", tr("Mean TLS time")),
+                        ("recent_first_byte", tr("Mean time to first byte")),
                     ],
                 ),
                 (
-                    "Cache and policy",
+                    tr("Cache and policy"),
                     [
-                        ("recent_cache", "Cache hits / misses · interval"),
-                        ("recent_cache_ratio", "Cache hit ratio · interval"),
-                        ("cache_used", "Live cache slots / capacity"),
-                        ("recent_blocked", "Blocked queries / aliases · interval"),
-                        ("recent_coalesced", "Coalesced UDP queries · interval"),
-                        ("policy_generation", "Policy generation"),
-                        ("policy_age", "Policy age"),
-                        ("policy_memory", "Policy memory"),
-                        ("recent_reload", "Reload successes / failures · interval"),
+                        ("recent_cache", tr("Cache hits / misses · interval")),
+                        ("recent_cache_ratio", tr("Cache hit ratio · interval")),
+                        ("cache_used", tr("Live cache slots / capacity")),
+                        ("recent_blocked", tr("Blocked queries / aliases · interval")),
+                        ("recent_coalesced", tr("Coalesced UDP queries · interval")),
+                        ("policy_generation", tr("Policy generation")),
+                        ("policy_age", tr("Policy age")),
+                        ("policy_memory", tr("Policy memory")),
+                        ("recent_reload", tr("Reload successes / failures · interval")),
                     ],
                 ),
                 (
-                    "Capacity and TCP",
+                    tr("Capacity and TCP"),
                     [
-                        ("slot_pressure", "Active attempts / shared slots"),
-                        ("tcp_pressure", "TCP clients / capacity"),
-                        ("recent_overload", "Overload rejections · interval"),
-                        ("recent_tcp_rejected", "TCP source / capacity rejections"),
-                        ("recent_tcp_timeouts", "TCP idle / I/O timeouts"),
-                        ("daemon_uptime", "Resolver uptime from metrics"),
+                        ("slot_pressure", tr("Active attempts / shared slots")),
+                        ("tcp_pressure", tr("TCP clients / capacity")),
+                        ("recent_overload", tr("Overload rejections · interval")),
+                        ("recent_tcp_rejected", tr("TCP source / capacity rejections")),
+                        ("recent_tcp_timeouts", tr("TCP idle / I/O timeouts")),
+                        ("daemon_uptime", tr("Resolver uptime from metrics")),
                     ],
                 ),
             )
             for title, rows in sections:
                 page.append(self.group(title, rows))
-            notebook.append_page(self.scroll(page), self.label("Monitoring"))
+            notebook.append_page(self.scroll(page), self.label(tr("Monitoring")))
 
         @staticmethod
         def telemetry_labels(telemetry):
@@ -832,10 +886,10 @@ def build_application(options):
                 "health_cache": percent(percentages.get("cache_hit")),
                 "health_reuse": percent(percentages.get("reuse")),
                 "sample_state": {
-                    "baseline": "Collecting baseline",
-                    "live": "Live interval",
-                    "reset": "Resolver counters reset · new baseline",
-                    "gap": "No fresh metrics · interval unavailable",
+                    "baseline": tr("Collecting baseline"),
+                    "live": tr("Live interval"),
+                    "reset": tr("Resolver counters reset · new baseline"),
+                    "gap": tr("No fresh metrics · interval unavailable"),
                 }[telemetry.status],
                 "sample_elapsed": (
                     f"{telemetry.elapsed:.2f} s"
@@ -899,7 +953,9 @@ def build_application(options):
 
         def monitoring_report(self):
             if self.good_snapshot is None or self.telemetry_frame is None:
-                raise ValueError("Collect a successful metrics sample before exporting")
+                raise ValueError(
+                    tr("Collect a successful metrics sample before exporting")
+                )
             report = diagnostic_report(
                 self.good_snapshot, self.telemetry_frame, now=time.monotonic()
             )
@@ -926,11 +982,11 @@ def build_application(options):
                 self.export_dialog.show()
                 return
             dialog = Gtk.FileChooserNative.new(
-                "Export DNSProxy monitoring snapshot",
+                tr("Export DNSProxy monitoring snapshot"),
                 self,
                 Gtk.FileChooserAction.SAVE,
-                "Save",
-                "Cancel",
+                tr("Save"),
+                tr("Cancel"),
             )
             self.export_dialog = dialog
             dialog.set_current_name("dnsproxy-monitoring.json")
@@ -941,7 +997,7 @@ def build_application(options):
                         target = chooser.get_file()
                         if target is None or target.get_path() is None:
                             raise ValueError(
-                                "Choose a local file for the monitoring report"
+                                tr("Choose a local file for the monitoring report")
                             )
                         data = (
                             json.dumps(
@@ -956,10 +1012,10 @@ def build_application(options):
                             Gio.FileCreateFlags.PRIVATE,
                             None,
                         )
-                        self.export_status.set_text("Monitoring snapshot exported")
+                        self.export_status.set_text(tr("Monitoring snapshot exported"))
                 except (OSError, ValueError, GLib.Error) as error:
                     self.export_status.set_text(
-                        f"Export failed: {type(error).__name__}"
+                        tr("Export failed: {0}", type(error).__name__)
                     )
                 finally:
                     chooser.destroy()
@@ -971,7 +1027,7 @@ def build_application(options):
         def add_preferences(self, notebook):
             page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
             page.append(
-                self.label("Monitor preferences · apply immediately", "heading")
+                self.label(tr("Monitor preferences · apply immediately"), "heading")
             )
             grid = Gtk.Grid(column_spacing=24, row_spacing=16)
             self.preference_spins = {}
@@ -979,7 +1035,7 @@ def build_application(options):
                 (
                     (
                         "interval",
-                        "Refresh interval (seconds)",
+                        tr("Refresh interval (seconds)"),
                         0.25,
                         30,
                         0.25,
@@ -987,13 +1043,13 @@ def build_application(options):
                     ),
                     (
                         "timeout",
-                        "Metrics socket timeout (seconds)",
+                        tr("Metrics socket timeout (seconds)"),
                         0.2,
                         5,
                         0.2,
                         self.timeout,
                     ),
-                    ("history", "Chart samples", 20, 300, 10, options.history),
+                    ("history", tr("Chart samples"), 20, 300, 10, options.history),
                 )
             ):
                 grid.attach(self.label(title), 0, row, 1, 1)
@@ -1005,9 +1061,9 @@ def build_application(options):
                 spin.connect("value-changed", self.preference_changed, key)
                 self.preference_spins[key] = spin
                 grid.attach(spin, 1, row, 1, 1)
-            grid.attach(self.label("Appearance"), 0, 3, 1, 1)
+            grid.attach(self.label(tr("Appearance")), 0, 3, 1, 1)
             self.appearance_choice = Gtk.DropDown.new_from_strings(
-                [appearance.LABELS[mode] for mode in appearance.MODES]
+                [tr(appearance.LABELS[mode]) for mode in appearance.MODES]
             )
             self.appearance_choice.set_selected(
                 appearance.MODES.index(self.appearance_mode)
@@ -1016,29 +1072,33 @@ def build_application(options):
             grid.attach(self.appearance_choice, 1, 3, 1, 1)
             page.append(grid)
             self.appearance_note = self.label(
-                "System follows the GTK theme preference. GTK on Windows and macOS "
-                "may not read the operating system's setting; choose Light or Dark "
-                "there. The choice is saved for this user account."
+                tr(
+                    "System follows the GTK theme preference. GTK on Windows and macOS "
+                    "may not read the operating system's setting; choose Light or Dark "
+                    "there. The choice is saved for this user account."
+                )
             )
             self.appearance_note.set_wrap(True)
             self.appearance_note.add_css_class("dim-label")
             page.append(self.appearance_note)
-            self.auto_refresh = Gtk.CheckButton(label="Automatic refresh")
+            self.auto_refresh = Gtk.CheckButton(label=tr("Automatic refresh"))
             self.auto_refresh.set_active(not options.paused)
             self.auto_refresh.connect(
                 "toggled", lambda button: self.pause.set_active(not button.get_active())
             )
             page.append(self.auto_refresh)
-            self.show_chart = Gtk.CheckButton(label="Show activity chart")
+            self.show_chart = Gtk.CheckButton(label=tr("Show activity chart"))
             self.show_chart.set_active(not options.no_chart)
             self.show_chart.connect("toggled", self.chart_visibility_changed)
             page.append(self.show_chart)
             note = self.label(
-                "A timeout retains the last statistics and marks them as stale. Peak sampled values belong to the selected resolver in this GUI session; exact latency maxima belong to the daemon lifetime. Changing the refresh interval changes rate averaging and sampled peaks."
+                tr(
+                    "A timeout retains the last statistics and marks them as stale. Peak sampled values belong to the selected resolver in this GUI session; exact latency maxima belong to the daemon lifetime. Changing the refresh interval changes rate averaging and sampled peaks."
+                )
             )
             note.set_wrap(True)
             page.append(note)
-            notebook.append_page(self.scroll(page), self.label("Preferences"))
+            notebook.append_page(self.scroll(page), self.label(tr("Preferences")))
 
         def preference_changed(self, spin, key):
             if key == "history":
@@ -1090,11 +1150,13 @@ def build_application(options):
             page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
             page.add_css_class("info-panel")
             note = self.label(
-                "Start a separate resolver as your desktop user. Stop and close affect only the resolver started by this window. Existing services and system DNS are unchanged."
+                tr(
+                    "Start a separate resolver as your desktop user. Stop and close affect only the resolver started by this window. Existing services and system DNS are unchanged."
+                )
             )
             note.set_wrap(True)
             page.append(note)
-            preview = Gtk.Button(label="Preview command", halign=Gtk.Align.START)
+            preview = Gtk.Button(label=tr("Preview command"), halign=Gtk.Align.START)
             preview.connect("clicked", self.preview_launch)
             page.append(preview)
             self.launch_summary = self.label("")
@@ -1104,10 +1166,12 @@ def build_application(options):
             self.launch_command = Gtk.Entry()
             self.launch_command.set_editable(False)
             self.launch_command.set_placeholder_text(
-                "Preview a validated command; URL credentials and query values are hidden"
+                tr(
+                    "Preview a validated command; URL credentials and query values are hidden"
+                )
             )
             page.append(self.launch_command)
-            notebook.append_page(self.scroll(page), self.label("Launch resolver"))
+            notebook.append_page(self.scroll(page), self.label(tr("Launch resolver")))
 
         def open_settings(self, *_):
             running = (
@@ -1119,43 +1183,50 @@ def build_application(options):
             self.settings_window.apply_button.set_sensitive(not running)
             if running:
                 self.settings_window.status_label.set_text(
-                    "Stop this window's resolver before changing its startup options."
+                    tr(
+                        "Stop this window's resolver before changing its startup options."
+                    )
                 )
             self.settings_window.present()
 
         def update_launch_summary(self, config):
             features = []
             for enabled, caption in (
-                (config.cache, "cache"),
-                (config.filtering, "filtering"),
-                (config.padding, "EDNS padding"),
-                (config.http3, "HTTP/3 preference"),
-                (config.backup_enabled, "backup upstream"),
+                (config.cache, tr("cache")),
+                (config.filtering, tr("filtering")),
+                (config.padding, tr("EDNS padding")),
+                (config.http3, tr("HTTP/3 preference")),
+                (config.backup_enabled, tr("backup upstream")),
             ):
                 if enabled:
                     features.append(caption)
             self.launch_summary.set_text(
-                f"DNS {config.listen.replace(chr(10), ', ')} · port {config.port} · "
+                tr(
+                    "DNS {0} · port {1}",
+                    config.listen.replace(chr(10), ", "),
+                    config.port,
+                )
+                + " · "
                 + (
-                    f"metrics 127.0.0.1:{config.metrics_port}"
+                    tr("metrics {0}", f"127.0.0.1:{config.metrics_port}")
                     if config.metrics
-                    else "metrics disabled"
+                    else tr("metrics disabled")
                 )
                 + "\n"
                 + display_value("-s", config.upstream)
                 + "\n"
-                + (", ".join(features) or "No optional features selected")
+                + (", ".join(features) or tr("No optional features selected"))
             )
 
         def apply_launcher_config(self, config):
             if self.owned_process is not None and self.owned_process.poll() is None:
                 raise ValueError(
-                    "Stop the GUI-owned resolver before applying startup options"
+                    tr("Stop the GUI-owned resolver before applying startup options")
                 )
             self.launch_config = config
             self.update_launch_summary(config)
             self.launch_status.set_text(
-                "Options validated · Start launches a new GUI-owned resolver"
+                tr("Options validated · Start launches a new GUI-owned resolver")
             )
 
         def launch_argv(self):
@@ -1168,7 +1239,9 @@ def build_application(options):
                 command = self.launch_argv()
                 self.launch_command.set_text(command_preview(command))
                 self.launch_status.set_text(
-                    "Validated invocation · URL credentials and query values are hidden"
+                    tr(
+                        "Validated invocation · URL credentials and query values are hidden"
+                    )
                 )
                 return command
             except (ValueError, OSError) as error:
@@ -1178,26 +1251,30 @@ def build_application(options):
 
         def add_diagnostics(self, notebook):
             page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-            heading = self.label("Resolver diagnostics", "section-heading")
+            heading = self.label(tr("Resolver diagnostics"), "section-heading")
             page.append(heading)
             note = self.label(
-                "Recent output from a resolver started by this window. The log is bounded; URL credentials and query values are hidden. External service logs retain their operating-system permissions."
+                tr(
+                    "Recent output from a resolver started by this window. The log is bounded; URL credentials and query values are hidden. External service logs retain their operating-system permissions."
+                )
             )
             note.set_wrap(True)
             page.append(note)
             exports = Gtk.Box(spacing=12)
-            self.export_button = Gtk.Button(label="Export monitoring snapshot…")
+            self.export_button = Gtk.Button(label=tr("Export monitoring snapshot…"))
             self.export_button.set_tooltip_text(
-                "Save aggregate metrics and resource readings as JSON. URLs, startup arguments, file paths and resolver logs are excluded."
+                tr(
+                    "Save aggregate metrics and resource readings as JSON. URLs, startup arguments, file paths and resolver logs are excluded."
+                )
             )
             self.export_button.connect("clicked", self.export_monitoring)
             exports.append(self.export_button)
-            self.export_status = self.label("Aggregate metrics only", "dim-label")
+            self.export_status = self.label(tr("Aggregate metrics only"), "dim-label")
             self.export_status.set_wrap(True)
             exports.append(self.export_status)
             page.append(exports)
             self.log_status = self.label(
-                "No GUI-owned resolver has been started", "dim-label"
+                tr("No GUI-owned resolver has been started"), "dim-label"
             )
             self.log_status.set_wrap(True)
             page.append(self.log_status)
@@ -1211,7 +1288,7 @@ def build_application(options):
             scroller.set_min_content_height(260)
             scroller.set_child(self.log_view)
             page.append(scroller)
-            notebook.append_page(self.scroll(page), self.label("Diagnostics"))
+            notebook.append_page(self.scroll(page), self.label(tr("Diagnostics")))
 
         def start_resolver(self, *_):
             from owned_process import OwnedResolver
@@ -1222,12 +1299,12 @@ def build_application(options):
             if command is None:
                 return
             self.log_view.get_buffer().set_text("")
-            self.log_status.set_text("Starting the selected resolver…")
+            self.log_status.set_text(tr("Starting the selected resolver…"))
             try:
                 child = OwnedResolver(command).start()
             except (OSError, ValueError, RuntimeError) as error:
-                self.launch_status.set_text(f"Could not start resolver: {error}")
-                self.log_status.set_text(f"Resolver launch failed: {error}")
+                self.launch_status.set_text(tr("Could not start resolver: {0}", error))
+                self.log_status.set_text(tr("Resolver launch failed: {0}", error))
                 return
             self.owned_process = child
             self.last_owned_snapshot = None
@@ -1235,7 +1312,7 @@ def build_application(options):
             self.start_button.set_sensitive(False)
             self.stop_button.set_sensitive(True)
             self.launch_status.set_text(
-                f"Started PID {child.pid} · waiting for readiness"
+                tr("Started PID {0} · waiting for readiness", child.pid)
             )
             self.selected_pid = child.pid
             self.collector = Collector(child.pid, timeout=self.timeout)
@@ -1253,7 +1330,7 @@ def build_application(options):
             if self.owned_process is not None and self.owned_process.poll() is None:
                 self.owned_process.stop(wait=False)
                 self.stop_button.set_sensitive(False)
-                self.launch_status.set_text("Stopping the GUI-owned resolver…")
+                self.launch_status.set_text(tr("Stopping the GUI-owned resolver…"))
 
         def check_launched_resolver(self):
             if self.owned_process is None:
@@ -1264,17 +1341,19 @@ def build_application(options):
                 self.log_view.get_buffer().set_text(state.get("logs", ""))
             error = state.get("error", "")
             if state.get("stopping"):
-                status = "Stopping the GUI-owned resolver…"
+                status = tr("Stopping the GUI-owned resolver…")
             elif state.get("running"):
-                status = f"GUI-owned PID {state.get('pid')} · recent output retained"
+                status = tr(
+                    "GUI-owned PID {0} · recent output retained", state.get("pid")
+                )
             else:
-                status = f"Resolver exited with status {state.get('returncode')}"
+                status = tr("Resolver exited with status {0}", state.get("returncode"))
             if error:
                 status += " · " + error
             self.set_label(self.log_status, status)
             if not state.get("running") and not state.get("stopping"):
                 self.last_owned_snapshot = state
-                self.launch_status.set_text(status + "; see Diagnostics")
+                self.launch_status.set_text(tr("{0}; see Diagnostics", status))
                 self.owned_process = None
                 self.start_button.set_sensitive(not options.demo)
                 self.stop_button.set_sensitive(False)
@@ -1287,7 +1366,9 @@ def build_application(options):
                 or not 1 <= int(text) <= 65535
             ):
                 self.detail.set_text(
-                    "Choose a metrics port from 1 to 65535, or leave it blank for automatic selection"
+                    tr(
+                        "Choose a metrics port from 1 to 65535, or leave it blank for automatic selection"
+                    )
                 )
                 return
             self.metrics_port = int(text) if text else None
@@ -1308,9 +1389,9 @@ def build_application(options):
             self.pending_sample = False
             self.epoch += 1
             self.history_gap = True
-            self.status.set_text("Disconnected · last values retained")
+            self.status.set_text(tr("Disconnected · last values retained"))
             self.detail.set_text(
-                "Connect to a loopback metrics port to resume monitoring"
+                tr("Connect to a loopback metrics port to resume monitoring")
             )
 
         def clear_history(self):
@@ -1323,8 +1404,8 @@ def build_application(options):
                 self.upstream_latency_history,
             ):
                 history.clear()
-            self.chart_scale.set_text("Waiting for activity history")
-            self.latency_scale.set_text("Waiting for timing samples")
+            self.chart_scale.set_text(tr("Waiting for activity history"))
+            self.latency_scale.set_text(tr("Waiting for timing samples"))
             self.chart.queue_draw()
             self.latency_chart.queue_draw()
 
@@ -1334,7 +1415,9 @@ def build_application(options):
             self.rates.reset()
             self.latencies.reset()
             self.telemetry.reset()
-            self.pause.set_label("Resume" if self.pause.get_active() else "Pause")
+            self.pause.set_label(
+                tr("Resume") if self.pause.get_active() else tr("Pause")
+            )
             if hasattr(self, "auto_refresh"):
                 self.auto_refresh.set_active(not self.pause.get_active())
             self.last_started = 0
@@ -1370,8 +1453,8 @@ def build_application(options):
             self.last_success = None
             for value in self.values.values():
                 value.set_text("—")
-            self.status.set_text("Connecting…")
-            self.detail.set_text("Reading the selected instance")
+            self.status.set_text(tr("Connecting…"))
+            self.detail.set_text(tr("Reading the selected instance"))
             self.show_settings(None)
             self.chart.queue_draw()
             self.request_sample(force=True)
@@ -1382,17 +1465,22 @@ def build_application(options):
                 rows.append(snapshot.process)
             ids = [None] + [p.pid for p in rows]
             labels = [
-                f"Traffic only · port {self.metrics_port}"
+                tr("Traffic only · port {0}", self.metrics_port)
                 if self.metrics_port
-                else "Automatic selection"
+                else tr("Automatic selection")
             ]
             labels += [
-                f"PID {p.pid} · DNS port {p.invocation.get('-p')} · metrics {p.invocation.get('-m')}"
+                tr(
+                    "PID {0} · DNS port {1} · metrics {2}",
+                    p.pid,
+                    p.invocation.get("-p"),
+                    p.invocation.get("-m"),
+                )
                 for p in rows
             ]
             if self.selected_pid and self.selected_pid not in ids:
                 ids.append(self.selected_pid)
-                labels.append(f"Selected PID {self.selected_pid} · unavailable")
+                labels.append(tr("Selected PID {0} · unavailable", self.selected_pid))
             if labels == self.instance_labels and ids == self.instance_ids:
                 return
             self.updating_instances = True
@@ -1425,7 +1513,7 @@ def build_application(options):
                         None,
                         None,
                         None,
-                        f"Monitor collection failed: {type(error).__name__}",
+                        tr("Monitor collection failed: {0}", type(error).__name__),
                     )
                 if not self.closed:
                     GLib.idle_add(self.finish_sample, epoch, result)
@@ -1487,24 +1575,27 @@ def build_application(options):
             ):
                 self.request_sample()
             mode = (
-                "On demand" if self.pause.get_active() else f"Every {self.interval:g} s"
+                tr("On demand")
+                if self.pause.get_active()
+                else tr("Every {0} s", f"{self.interval:g}")
             )
             if self.last_success is not None and now - self.last_success > max(
                 2 * self.interval, self.timeout + 0.75
             ):
-                self.set_label(self.status, "No fresh data · last values retained")
+                self.set_label(self.status, tr("No fresh data · last values retained"))
                 self.overview.add_css_class("stale")
                 self.monitoring_page.add_css_class("stale")
-            age = (
-                f" · Last good traffic sample {int(now - self.last_success)} s ago"
-                if self.last_success
-                else ""
-            )
+            if self.last_success:
+                mode = tr(
+                    "{0} · Last good traffic sample {1} s ago",
+                    mode,
+                    int(now - self.last_success),
+                )
             self.set_label(
                 self.freshness,
-                f"{mode}{age}"
+                mode
                 if self.monitor_connected
-                else "Disconnected · statistics held",
+                else tr("Disconnected · statistics held"),
             )
             self.set_label(
                 self.values["sample_age"],
@@ -1563,7 +1654,7 @@ def build_application(options):
             self.show_instances(snapshot)
             if snapshot.service:
                 self.set_label(
-                    self.values["service"], snapshot.service.describe(process)
+                    self.values["service"], tr(snapshot.service.describe(process))
                 )
             if not metrics:
                 self.history_gap = True
@@ -1577,25 +1668,30 @@ def build_application(options):
                     _, _, cpu = self.rates.update(snapshot)
                 self.set_label(
                     self.status,
-                    "No fresh data · last values retained"
+                    tr("No fresh data · last values retained")
                     if retained
-                    else "Traffic unavailable",
+                    else tr("Traffic unavailable"),
                 )
-                explanation = snapshot.error or "Waiting for metrics"
+                explanation = (
+                    tr(snapshot.error) if snapshot.error else tr("Waiting for metrics")
+                )
                 if snapshot.port and not options.demo:
-                    explanation += ". Enable loopback metrics on the service explicitly, or start a separate resolver from Launch resolver."
+                    explanation = tr(
+                        "{0}. Enable loopback metrics on the service explicitly, or start a separate resolver from Launch resolver.",
+                        explanation,
+                    )
                 self.set_label(self.detail, explanation)
                 self.set_label(
                     self.activity,
-                    "No fresh data · chart and statistics held"
+                    tr("No fresh data · chart and statistics held")
                     if retained
-                    else "Waiting for the first traffic sample",
+                    else tr("Waiting for the first traffic sample"),
                 )
                 self.overview.add_css_class("stale")
                 self.monitoring_page.add_css_class("stale")
                 self.set_label(
                     self.values["sample_state"],
-                    "No fresh metrics · last interval retained",
+                    tr("No fresh metrics · last interval retained"),
                 )
                 if not retained:
                     self.show_settings(process.invocation if process else None)
@@ -1620,7 +1716,7 @@ def build_application(options):
                         if snapshot.service:
                             self.set_label(
                                 self.values["service"],
-                                snapshot.service.describe(process),
+                                tr(snapshot.service.describe(process)),
                             )
                 if (
                     self.owned_process is not None
@@ -1629,7 +1725,9 @@ def build_application(options):
                 ):
                     self.set_label(
                         self.launch_status,
-                        f"Running PID {process.pid} · traffic metrics unavailable",
+                        tr(
+                            "Running PID {0} · traffic metrics unavailable", process.pid
+                        ),
                     )
                 return
             self.overview.remove_css_class("stale")
@@ -1643,21 +1741,24 @@ def build_application(options):
             ):
                 self.set_label(
                     self.launch_status,
-                    f"Running PID {process.pid} · metrics responding",
+                    tr("Running PID {0} · metrics responding", process.pid),
                 )
             rate, delta, cpu = self.rates.update(snapshot)
             percentile_values = self.latencies.update(snapshot)
             self.last_success = snapshot.at
             self.set_label(
-                self.status, ("DEMO · " if options.demo else "") + "Receiving metrics"
+                self.status,
+                tr("DEMO · Receiving metrics")
+                if options.demo
+                else tr("Receiving metrics"),
             )
             self.set_label(
                 self.detail,
                 f"127.0.0.1:{snapshot.port}/metrics · "
                 + (
-                    f"DNSProxy PID {process.pid}"
+                    tr("DNSProxy PID {0}", process.pid)
                     if process and process.pid
-                    else "Process settings unavailable"
+                    else tr("Process settings unavailable")
                 ),
             )
             # Compute a complete frame, then update only changed labels. Never
@@ -1691,7 +1792,7 @@ def build_application(options):
                 frame["cpu"] = "—"
             frame["pid"] = str(process.pid) if process and process.pid else "—"
             if snapshot.service:
-                frame["service"] = snapshot.service.describe(process)
+                frame["service"] = tr(snapshot.service.describe(process))
             for key, values in zip(
                 ("client_percentiles", "upstream_percentiles"), percentile_values
             ):
@@ -1862,13 +1963,13 @@ def build_application(options):
             for key, text in frame.items():
                 self.set_label(self.values[key], text)
             self.activity.set_text(
-                "Traffic unavailable — last history retained"
+                tr("Traffic unavailable — last history retained")
                 if not metrics
-                else "Collecting baseline…"
+                else tr("Collecting baseline…")
                 if delta is None
-                else f"● {int(delta):,} incoming queries since last sample"
+                else tr("● {0} incoming queries since last sample", f"{int(delta):,}")
                 if delta
-                else "○ Idle · no incoming queries since last sample"
+                else tr("○ Idle · no incoming queries since last sample")
             )
             if rate is not None:
                 if self.history_gap and self.history:
@@ -1923,9 +2024,11 @@ def build_application(options):
                     self.latency_chart.queue_draw()
             self.update_chart_scale()
             self.latency_scale.set_text(
-                "p95 estimates from histogram deltas · pauses and missing timings create gaps"
+                tr(
+                    "p95 estimates from histogram deltas · pauses and missing timings create gaps"
+                )
                 if any(v is not None for v in self.latency_history)
-                else "Waiting for timing samples"
+                else tr("Waiting for timing samples")
             )
 
         def show_settings(self, invocation):
@@ -1951,27 +2054,36 @@ def build_application(options):
             if invocation is None:
                 self.startup.append(
                     self.label(
-                        "Startup options unavailable for this process. Traffic monitoring still works through loopback metrics."
+                        tr(
+                            "Startup options unavailable for this process. Traffic monitoring still works through loopback metrics."
+                        )
                     )
                 )
                 return
             hint = self.label(
-                "Read-only startup settings. Omitted flags use the current C defaults; "
-                "these are not measurements of negotiated transport or dynamic policy state."
+                tr(
+                    "Read-only startup settings. Omitted flags use the current C defaults; "
+                    "these are not measurements of negotiated transport or dynamic policy state."
+                )
             )
             hint.set_wrap(True)
             self.startup.append(hint)
             if invocation.unknown:
                 self.startup.append(
                     self.label(
-                        "Unrecognised arguments present: defaults may differ in this daemon version.",
+                        tr(
+                            "Unrecognised arguments present: defaults may differ in this daemon version."
+                        ),
                         "warning",
                     )
                 )
             grid = Gtk.Grid(column_spacing=24, row_spacing=8)
             for row, (caption, enabled) in enumerate(invocation.toggles().items()):
-                grid.attach(self.label(caption), 0, row, 1, 1)
-                on, off = Gtk.CheckButton(label="On"), Gtk.CheckButton(label="Off")
+                grid.attach(self.label(tr(caption)), 0, row, 1, 1)
+                on, off = (
+                    Gtk.CheckButton(label=tr("On")),
+                    Gtk.CheckButton(label=tr("Off")),
+                )
                 off.set_group(on)
                 on.set_active(enabled)
                 off.set_active(not enabled)
@@ -1980,24 +2092,22 @@ def build_application(options):
                 grid.attach(on, 1, row, 1, 1)
                 grid.attach(off, 2, row, 1, 1)
             self.startup.append(grid)
-            self.startup.append(self.label("Invocation values", "heading"))
+            self.startup.append(self.label(tr("Invocation values"), "heading"))
             values = Gtk.Grid(column_spacing=18, row_spacing=8)
             for row, option in enumerate(DEFAULTS):
                 values.attach(self.label(option, "monospace"), 0, row, 1, 1)
-                text = (
-                    ", ".join(
-                        display_value(option, value)
-                        for value in invocation.values[option]
-                    )
-                    or "Disabled / unset"
-                )
+                text = ", ".join(
+                    display_value(option, value) for value in invocation.values[option]
+                ) or tr("Disabled / unset")
                 value = self.label(text)
                 value.set_wrap(True)
                 value.set_hexpand(True)
                 values.attach(value, 1, row, 1, 1)
                 values.attach(
                     self.label(
-                        "Explicit" if option in invocation.explicit else "Default",
+                        tr("Explicit")
+                        if option in invocation.explicit
+                        else tr("Default"),
                         "dim-label",
                     ),
                     2,
@@ -2033,11 +2143,14 @@ def build_application(options):
             ]
             peak = max((value for value in series if value is not None), default=0)
             self.chart_scale.set_text(
-                f"{sum(value is not None for value in series)} samples · "
-                f"{self.history_times[-1] - self.history_times[0]:.1f} s recorded · "
-                f"scale 0–{scale_ceiling(peak):g} queries/s"
+                tr(
+                    "{0} samples · {1} s recorded · scale 0–{2} queries/s",
+                    sum(value is not None for value in series),
+                    f"{self.history_times[-1] - self.history_times[0]:.1f}",
+                    f"{scale_ceiling(peak):g}",
+                )
                 if self.history_times
-                else "Waiting for activity history"
+                else tr("Waiting for activity history")
             )
 
         def draw_latency_history(self, area, cr, width, height):
@@ -2122,6 +2235,8 @@ def build_application(options):
 
 def main():
     options = arguments()
+    if options.language:
+        set_language(options.language)
     try:
         app = build_application(options)
     except RuntimeError as error:

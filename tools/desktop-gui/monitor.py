@@ -14,6 +14,8 @@ import sys
 import time
 from urllib.parse import urlsplit, urlunsplit
 
+from i18n import N_
+
 # Defaults are for the current C resolver, not discovered runtime values. Keep
 # this schema in step with usage()/dnsp_run(); CI checks option coverage.
 DEFAULTS = {
@@ -85,23 +87,24 @@ class Invocation:
 
         policy = has("--blocklist")
         result = {
-            "UDP and TCP listeners": True,
-            "Metrics listener": bool(self.metrics_port),
-            "In-memory DNS cache": self.number("--cache-entries") > 0,
-            "Serve stale answers": self.number("--serve-stale") > 0,
-            "EDNS request padding": has("--edns-padding"),
-            "DoH transaction ID normalization": has("--doh-zero-id"),
-            "Forward client subnet (ECS)": has("--forward-ecs"),
-            "Client allow-list": has("--allow-client"),
-            "Backup upstream": has("--backup-upstream"),
-            "Delayed parallel upstream": self.number("--upstream-hedge-ms") > 0,
-            "Primary bootstrap address": has("--bootstrap-address"),
-            "Backup bootstrap address": has("--backup-bootstrap-address"),
-            "Prefer HTTP/3 (with fallback)": self.get("--upstream-http") == "prefer-h3",
-            "Custom CA bundle": has("--ca-file"),
-            "Domain blocklists": policy,
-            "Allowlist exceptions": has("--allowlist"),
-            "Periodic blocklist checks": policy
+            N_("UDP and TCP listeners"): True,
+            N_("Metrics listener"): bool(self.metrics_port),
+            N_("In-memory DNS cache"): self.number("--cache-entries") > 0,
+            N_("Serve stale answers"): self.number("--serve-stale") > 0,
+            N_("EDNS request padding"): has("--edns-padding"),
+            N_("DoH transaction ID normalization"): has("--doh-zero-id"),
+            N_("Forward client subnet (ECS)"): has("--forward-ecs"),
+            N_("Client allow-list"): has("--allow-client"),
+            N_("Backup upstream"): has("--backup-upstream"),
+            N_("Delayed parallel upstream"): self.number("--upstream-hedge-ms") > 0,
+            N_("Primary bootstrap address"): has("--bootstrap-address"),
+            N_("Backup bootstrap address"): has("--backup-bootstrap-address"),
+            N_("Prefer HTTP/3 (with fallback)"): self.get("--upstream-http")
+            == "prefer-h3",
+            N_("Custom CA bundle"): has("--ca-file"),
+            N_("Domain blocklists"): policy,
+            N_("Allowlist exceptions"): has("--allowlist"),
+            N_("Periodic blocklist checks"): policy
             and self.number("--blocklist-reload-ms") > 0,
         }
         return result if self.available else dict.fromkeys(result)
@@ -227,7 +230,7 @@ def discover_pid(proc=Path("/proc")):
         rows = list_instances()
         if len(rows) > 1:
             raise ValueError(
-                "Multiple DNSProxy processes found; select one with --pid PID"
+                N_("Multiple DNSProxy processes found; select one with --pid PID")
             )
         return rows[0].pid if rows else None
     found = []
@@ -242,7 +245,9 @@ def discover_pid(proc=Path("/proc")):
             except OSError:
                 continue
     if len(found) > 1:
-        raise ValueError("Multiple DNSProxy processes found; select one with --pid PID")
+        raise ValueError(
+            N_("Multiple DNSProxy processes found; select one with --pid PID")
+        )
     return found[0] if found else None
 
 
@@ -281,7 +286,7 @@ class ServiceStatus:
 
     def describe(self, process=None):
         if self.load == "not-found":
-            return "Service not installed"
+            return N_("Service not installed")
         if self.load == "unavailable":
             return f"{self.manager} status unavailable"
         suffix = (
@@ -381,14 +386,14 @@ def parse_metrics(body):
     if any(
         metrics.get("dnsp_queries_total", transport=t) is None for t in ("udp", "tcp")
     ):
-        raise ValueError("Endpoint does not expose DNSProxy query counters")
+        raise ValueError(N_("Endpoint does not expose DNSProxy query counters"))
     return metrics
 
 
 def fetch_metrics(port, timeout=1.0):
     """Literal IPv4 loopback only, no proxies, redirects, or new server."""
     if not 1 <= port <= 65535:
-        raise ValueError("Metrics port must be 1..65535")
+        raise ValueError(N_("Metrics port must be 1..65535"))
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
         connection.request(
@@ -399,7 +404,7 @@ def fetch_metrics(port, timeout=1.0):
             raise ValueError(f"Metrics returned HTTP {response.status}")
         media = response.getheader("Content-Type", "").split(";", 1)[0].strip().lower()
         if media not in ("text/plain", "application/openmetrics-text"):
-            raise ValueError("Unexpected metrics content type")
+            raise ValueError(N_("Unexpected metrics content type"))
         return parse_metrics(response.read(MAX_RESPONSE + 1))
     finally:
         connection.close()
@@ -456,7 +461,9 @@ class Collector:
         try:
             if self.pid is None and port is None and len(self.instances) > 1:
                 raise ValueError(
-                    "Multiple DNSProxy instances found. Choose one in the instance selector."
+                    N_(
+                        "Multiple DNSProxy instances found. Choose one in the instance selector."
+                    )
                 )
             pid = self.pid
             if pid is None and port is None and self.instances:
@@ -470,12 +477,14 @@ class Collector:
                     ):
                         process = None
                         raise ValueError(
-                            "Selected PID was reused; reopen with the new PID"
+                            N_("Selected PID was reused; reopen with the new PID")
                         )
                     self.pinned_identity = process.identity
                 if port and not process.invocation.available:
                     raise ValueError(
-                        "Cannot verify this PID's metrics port; omit --pid for traffic-only monitoring"
+                        N_(
+                            "Cannot verify this PID's metrics port; omit --pid for traffic-only monitoring"
+                        )
                     )
                 if (
                     port
@@ -483,29 +492,35 @@ class Collector:
                     and port != process.invocation.metrics_port
                 ):
                     raise ValueError(
-                        "Selected process does not use that metrics port; omit --pid for traffic-only monitoring"
+                        N_(
+                            "Selected process does not use that metrics port; omit --pid for traffic-only monitoring"
+                        )
                     )
                 port = port or process.invocation.metrics_port
             elif port is None:
                 raise ValueError(
-                    "No DNSProxy process found. Start dnsp-modern, then refresh."
+                    N_("No DNSProxy process found. Start dnsp-modern, then refresh.")
                 )
             if port is None:
                 if process and not process.invocation.available:
                     return snapshot(
                         None,
-                        "Process settings are unavailable. Enter its loopback metrics port to monitor traffic.",
+                        N_(
+                            "Process settings are unavailable. Enter its loopback metrics port to monitor traffic."
+                        ),
                     )
                 return snapshot(
                     None,
-                    "Metrics disabled. Start dnsp-modern with -m PORT for live traffic.",
+                    N_(
+                        "Metrics disabled. Start dnsp-modern with -m PORT for live traffic."
+                    ),
                 )
             metrics = fetch_metrics(port, self.timeout)
             # Process could exit/restart during the HTTP request. Never attribute
             # a sample to an old process identity or carry rates across restarts.
             if process and read_process(process.pid).identity != process.identity:
                 raise ValueError(
-                    "DNSProxy restarted during the sample; refresh to reconnect"
+                    N_("DNSProxy restarted during the sample; refresh to reconnect")
                 )
             return snapshot(metrics)
         except (OSError, ValueError, http.client.HTTPException) as error:
