@@ -3,7 +3,7 @@ import Foundation
 
 // Only pass arguments to the resolver packaged with this application. Keep
 // validation errors independent of paths, domains, addresses and credentials.
-struct ResolverOptions: Equatable {
+struct ResolverOptions: Equatable, Codable {
     struct Invalid: LocalizedError {
         let message: String
         init(_ message: String) { self.message = message }
@@ -45,6 +45,45 @@ struct ResolverOptions: Equatable {
     var dohConnectMS = "1500"
     var dohTimeoutMS = "3000"
     var udpReplyMax = "1232"
+
+    init() {}
+
+    // A saved file from an older or newer version may lack or add keys. Missing
+    // keys keep their defaults; every value is validated again before a launch.
+    init(from decoder: Decoder) throws {
+        let saved = try decoder.container(keyedBy: CodingKeys.self)
+        listeners = try saved.decodeIfPresent(String.self, forKey: .listeners) ?? listeners
+        metrics = try saved.decodeIfPresent(Bool.self, forKey: .metrics) ?? metrics
+        allowedClients = try saved.decodeIfPresent(String.self, forKey: .allowedClients) ?? allowedClients
+        backupEnabled = try saved.decodeIfPresent(Bool.self, forKey: .backupEnabled) ?? backupEnabled
+        backupURL = try saved.decodeIfPresent(String.self, forKey: .backupURL) ?? backupURL
+        backupBootstrap = try saved.decodeIfPresent(String.self, forKey: .backupBootstrap) ?? backupBootstrap
+        primaryShare = try saved.decodeIfPresent(String.self, forKey: .primaryShare) ?? primaryShare
+        hedge = try saved.decodeIfPresent(Bool.self, forKey: .hedge) ?? hedge
+        hedgeMS = try saved.decodeIfPresent(String.self, forKey: .hedgeMS) ?? hedgeMS
+        caFile = try saved.decodeIfPresent(String.self, forKey: .caFile) ?? caFile
+        padding = try saved.decodeIfPresent(Bool.self, forKey: .padding) ?? padding
+        forwardECS = try saved.decodeIfPresent(Bool.self, forKey: .forwardECS) ?? forwardECS
+        zeroDoHID = try saved.decodeIfPresent(Bool.self, forKey: .zeroDoHID) ?? zeroDoHID
+        http3 = try saved.decodeIfPresent(Bool.self, forKey: .http3) ?? http3
+        cache = try saved.decodeIfPresent(Bool.self, forKey: .cache) ?? cache
+        cacheEntries = try saved.decodeIfPresent(String.self, forKey: .cacheEntries) ?? cacheEntries
+        serveStale = try saved.decodeIfPresent(Bool.self, forKey: .serveStale) ?? serveStale
+        staleSeconds = try saved.decodeIfPresent(String.self, forKey: .staleSeconds) ?? staleSeconds
+        filtering = try saved.decodeIfPresent(Bool.self, forKey: .filtering) ?? filtering
+        blocklists = try saved.decodeIfPresent([String].self, forKey: .blocklists) ?? blocklists
+        allowlists = try saved.decodeIfPresent([String].self, forKey: .allowlists) ?? allowlists
+        blockResponse = try saved.decodeIfPresent(String.self, forKey: .blockResponse) ?? blockResponse
+        reloadMS = try saved.decodeIfPresent(String.self, forKey: .reloadMS) ?? reloadMS
+        maxHostConnections = try saved.decodeIfPresent(String.self, forKey: .maxHostConnections) ?? maxHostConnections
+        tcpPerSource = try saved.decodeIfPresent(String.self, forKey: .tcpPerSource) ?? tcpPerSource
+        inflightPerSource = try saved.decodeIfPresent(String.self, forKey: .inflightPerSource) ?? inflightPerSource
+        tcpIdleMS = try saved.decodeIfPresent(String.self, forKey: .tcpIdleMS) ?? tcpIdleMS
+        tcpIOMS = try saved.decodeIfPresent(String.self, forKey: .tcpIOMS) ?? tcpIOMS
+        dohConnectMS = try saved.decodeIfPresent(String.self, forKey: .dohConnectMS) ?? dohConnectMS
+        dohTimeoutMS = try saved.decodeIfPresent(String.self, forKey: .dohTimeoutMS) ?? dohTimeoutMS
+        udpReplyMax = try saved.decodeIfPresent(String.self, forKey: .udpReplyMax) ?? udpReplyMax
+    }
 
     // Share limits between the editor and argv validation. Defaults follow
     // dnsp-modern.c and are omitted to preserve the basic launch command.

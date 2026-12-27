@@ -146,11 +146,14 @@ enum ModelTests {
             try telemetryTests()
             try inspectorTests()
             try await monitorTests()
+            try await persistenceTests()
             try metricsTests()
             try await lifecycle()
             print("Native DNSProxy settings, metrics, ownership and loopback lifecycle passed.")
         } catch {
-            let message = (error as? Failure)?.message ?? "Unexpected monitor failure"
+            // MonitorProblem text is fixed too: it never carries a path, URL or resolver output.
+            let message = (error as? Failure)?.message ?? (error as? MonitorProblem)?.message
+                ?? "Unexpected monitor failure"
             FileHandle.standardError.write(Data((message + "\n").utf8))
             Darwin.exit(1)
         }
@@ -205,8 +208,13 @@ enum ModelTests {
         observer.metricsPort = owner.metricsPort
         observer.upstreamURL = upstream
         observer.bootstrapIP = loopback
+        var stopNotices = 0
+        var ownerNotices = 0
+        observer.notify = { _, _ in stopNotices += 1 }
+        owner.notify = { _, _ in ownerNotices += 1 }
         observer.start()
         try await waitFor("Port conflict did not release the second resolver") { !observer.active }
+        try check(stopNotices == 1, "An unexpected resolver exit was not reported exactly once")
         try check(observer.status == "Exited" && !observer.ready && !observer.ownsProcess &&
                   observer.metrics.isEmpty && owner.ready, "Port conflict misattributed process state")
 
@@ -238,5 +246,29 @@ enum ModelTests {
         // A stale child would still have the DNS socket bound.
         let reclaimed = try Reservation(SOCK_DGRAM, port: dns.port)
         reclaimed.release()
+        try check(stopNotices == 1 && ownerNotices == 0, "A requested stop or disconnect was reported as a failure")
+
+        // "Start the resolver when DNSProxy opens" uses only saved, valid settings.
+        let suite = "io.github.fantuz.DNSProxy.tests." + UUID().uuidString
+        guard let store = UserDefaults(suiteName: suite) else { throw Failure("No private test preferences") }
+        defer { store.removePersistentDomain(forName: suite) }
+        var saved = SavedSettings()
+        saved.port = String(dns.port)
+        saved.metricsPort = String(metrics.port)
+        saved.upstreamURL = upstream
+        saved.bootstrapIP = loopback
+        saved.save(to: store)
+        let manual = Monitor(defaults: store)
+        try check(!manual.active && manual.port == String(dns.port), "Resolver started without the startup choice")
+        store.set(true, forKey: BackgroundSettings.autoStartKey)
+        let automatic = Monitor(defaults: store)
+        defer { automatic.shutdown() }
+        try await waitFor("Saved settings did not start the resolver at launch") {
+            automatic.ready && automatic.ownsProcess
+        }
+        automatic.shutdown()
+        try check(!automatic.active && !automatic.ownsProcess, "Shutdown left the automatically started resolver")
+        let released = try Reservation(SOCK_DGRAM, port: dns.port)
+        released.release()
     }
 }

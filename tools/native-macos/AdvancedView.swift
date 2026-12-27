@@ -145,8 +145,13 @@ struct AdvancedSettingsView: View {
             }
         }
         Section("Transport and privacy") {
+            // Stay usable when a saved choice is on, so it can always be turned off.
             Toggle("Prefer HTTP/3 with fallback", isOn: $draft.http3)
-            if draft.http3 {
+                .disabled(monitor.http3Available == false && !draft.http3)
+            if monitor.http3Available == false {
+                Text("Not available: this Mac’s system libcurl has no HTTP/3 support. Requests use HTTP/2.")
+                    .foregroundStyle(.secondary)
+            } else if draft.http3 && monitor.http3Available == nil {
                 Text("Startup requires a libcurl build with HTTP/3 support.").foregroundStyle(.secondary)
             }
             Toggle("Pad EDNS requests", isOn: $draft.padding)
@@ -290,6 +295,17 @@ struct AdvancedSettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
+            Button("Restore all defaults") {
+                let defaults = SavedSettings()
+                draft = defaults.options
+                port = defaults.port
+                metricsPort = defaults.metricsPort
+                upstreamURL = defaults.upstreamURL
+                bootstrapIP = defaults.bootstrapIP
+                message = "Defaults restored in this editor. Validate and apply to keep them."
+            }
+            .disabled(applying != nil)
+            .help("Put every resolver setting back to its built-in value. Nothing changes until you apply.")
             Button("Cancel") {
                 applying?.cancel()
                 dismiss()

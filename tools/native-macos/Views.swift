@@ -9,6 +9,7 @@ struct ResolverView: View {
     @State private var page = "Overview"
     @State private var transport = "All"
     @State private var latency = "Client p95"
+    @AppStorage(BackgroundSettings.keepRunningKey) private var keepRunning = false
 
     private var observing: Bool { monitor.active && !monitor.ownsProcess }
 
@@ -182,7 +183,11 @@ struct ResolverView: View {
     private var actionHint: String {
         if monitor.demo { return "Close the demo and launch normally for live monitoring." }
         if observing { return "Only the metrics port applies here. Disconnect to edit settings." }
-        if monitor.active { return "Stop to edit settings. Closing this window also stops the resolver it started." }
+        if monitor.active {
+            return keepRunning
+                ? "Stop to edit settings. Closing this window leaves the resolver running; use the menu bar item or Quit to stop it."
+                : "Stop to edit settings. Closing this window also stops the resolver it started."
+        }
         return "Start forwards eligible queries to your HTTPS provider. Connect uses only the metrics port."
     }
 
@@ -217,6 +222,7 @@ struct ResolverView: View {
                 }
             }
             SamplingPreferences(monitor: monitor)
+            BackgroundPreferences()
         }
     }
 

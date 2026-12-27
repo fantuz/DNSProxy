@@ -1,6 +1,7 @@
 import Combine
 import Darwin
 import Foundation
+import os
 
 // A different local application may occupy this port. Never follow its
 // redirects, supply credentials, or persist responses between sessions.
@@ -87,6 +88,16 @@ final class Monitor: ObservableObject {
     @Published private(set) var demo = false
     @Published private(set) var checking = false
     @Published var theme: String
+    // nil until the bundled resolver has been asked, or when it cannot be asked.
+    @Published private(set) var http3Available: Bool?
+    // The app sets this. Tests and command-line checks leave it empty.
+    var notify: ((_ title: String, _ body: String) -> Void)?
+    // Fixed, redacted event text only: the same lines the session log shows.
+    private static let log = Logger(subsystem: "io.github.fantuz.DNSProxy", category: "monitor")
+    private let defaults: UserDefaults?
+    private let transient: Bool
+    private var backupRequests: Double?
+    private var lastFailoverNotice = -Double.infinity
     private var latest: TelemetrySample?
     private var window = TelemetryWindow()
     private var baselineTime: Double?
@@ -102,8 +113,13 @@ final class Monitor: ObservableObject {
     var ownedPID: Int32? { child?.processIdentifier }
     var monitoring: Bool { active && (!ownsProcess || options.metrics) && stopTimer == nil }
 
-    init(configuration: LaunchOptions = LaunchOptions()) {
+    // Without `defaults` nothing is read or saved: the model tests and the
+    // synthetic demo always start from the built-in settings.
+    init(configuration: LaunchOptions = LaunchOptions(), defaults: UserDefaults? = nil) {
+        self.defaults = defaults
+        transient = configuration.demo || configuration.port != nil
         theme = configuration.theme ?? UserDefaults.standard.string(forKey: "monitorAppearance") ?? "system"
+        if let saved = defaults.flatMap({ SavedSettings.load(from: $0) }) { restore(saved) }
         interval = configuration.interval
         timeout = configuration.timeout
         historyLimit = configuration.history
@@ -118,8 +134,38 @@ final class Monitor: ObservableObject {
         } else if let initial = configuration.port {
             metricsPort = initial
             connect()
+        } else if configuration.pid == nil, defaults?.bool(forKey: BackgroundSettings.autoStartKey) == true,
+                  canStart {
+            start()
         }
     }
+
+    private func restore(_ saved: SavedSettings) {
+        port = saved.port
+        metricsPort = saved.metricsPort
+        // Changing the host clears the bootstrap field, so set the address first.
+        upstreamURL = saved.upstreamURL
+        bootstrapIP = saved.bootstrapIP
+        options = saved.options
+    }
+
+    // Save only settings that would start: a half-typed field never replaces a good set.
+    private func persist() {
+        guard let defaults, !transient, (try? arguments()) != nil else { return }
+        var saved = SavedSettings()
+        saved.port = port
+        saved.metricsPort = metricsPort
+        saved.upstreamURL = upstreamURL
+        saved.bootstrapIP = bootstrapIP
+        saved.options = options
+        saved.save(to: defaults)
+    }
+
+    func refreshCapabilities() async {
+        http3Available = await NativeTools.probeHTTP3()
+    }
+
+    static let http3Unavailable = "HTTP/3 is not available with this Mac’s system libcurl. Turn off “Prefer HTTP/3”."
 
     var validationMessage: String? {
         do {
@@ -134,7 +180,9 @@ final class Monitor: ObservableObject {
     }
 
     private func arguments() throws -> [String] {
-        try options.arguments(port: port, metricsPort: metricsPort, upstreamURL: upstreamURL, bootstrapIP: bootstrapIP)
+        if options.http3 && http3Available == false { throw MonitorProblem(Self.http3Unavailable) }
+        return try options.arguments(port: port, metricsPort: metricsPort, upstreamURL: upstreamURL,
+                                     bootstrapIP: bootstrapIP)
     }
 
     func apply(_ options: ResolverOptions, port: String, metricsPort: String, upstreamURL: String,
@@ -142,6 +190,7 @@ final class Monitor: ObservableObject {
         guard !active && !checking else { throw MonitorProblem("Stop the session before editing.") }
         checking = true
         defer { checking = false }
+        if options.http3 && http3Available == false { throw MonitorProblem(Self.http3Unavailable) }
         _ = try options.arguments(port: port, metricsPort: metricsPort, upstreamURL: upstreamURL, bootstrapIP: bootstrapIP)
         if let args = options.policyArguments { try await NativeTools.validatePolicy(args) }
         try Task.checkCancellation()
@@ -151,6 +200,7 @@ final class Monitor: ObservableObject {
         self.metricsPort = metricsPort
         self.upstreamURL = upstreamURL
         self.bootstrapIP = bootstrapIP
+        persist()
         clear("Ready to start", "Options validated for the next local resolver.")
     }
 
@@ -178,6 +228,7 @@ final class Monitor: ObservableObject {
             clear("Unavailable", "Reinstall the app with its matching resolver.")
             return
         }
+        persist()
         let process = Process()
         process.executableURL = helper
         process.arguments = args
@@ -215,6 +266,7 @@ final class Monitor: ObservableObject {
     }
 
     private func appendMessage(_ message: String) {
+        Self.log.notice("\(message, privacy: .public)")
         let time = Date.now.formatted(date: .omitted, time: .standard)
         messages = Array(messages.suffix(99)) + ["\(time)   \(message)"]
     }
@@ -249,6 +301,7 @@ final class Monitor: ObservableObject {
         latest = nil
         lastSampleTime = nil
         resets = 0
+        backupRequests = nil
         requested = !paused
         if paused { status = "Paused" }
         worker = Task { [weak self] in
@@ -309,6 +362,7 @@ final class Monitor: ObservableObject {
             series = values
             history = values["All"] ?? []
             metrics = sample.base.metrics
+            noteFailover(sample, reset: report.reset, now: now)
             if !ready { appendMessage(demo ? "Demo sample" : "Receiving local metrics.") }
             ready = true
             status = paused ? "Paused" : (demo ? "Demo" : (ownsProcess ? "Running" : "Connected"))
@@ -319,6 +373,18 @@ final class Monitor: ObservableObject {
             guard !Task.isCancelled, generation == request else { return }
             clear("Unavailable", paused ? "No valid metrics. Try a manual refresh." : "No valid metrics. Check the local listener and port. Retrying.")
         }
+    }
+
+    // With hedging the backup is used routinely, so only plain failover counts.
+    // One notice per ten minutes keeps a flapping provider from flooding the user.
+    private func noteFailover(_ sample: TelemetrySample, reset: Bool, now: TimeInterval) {
+        guard ownsProcess, options.backupEnabled, !options.hedge,
+              let total = sample.counters["backup_requests"] else { return }
+        defer { backupRequests = total }
+        guard !reset, let before = backupRequests, total > before, now - lastFailoverNotice >= 600 else { return }
+        lastFailoverNotice = now
+        appendMessage("Failover · Queries are being sent to the backup provider.")
+        notify?("DNSProxy is using the backup provider", "The primary DNS provider did not answer in time.")
     }
 
     func snapshot() throws -> Data {
@@ -382,12 +448,14 @@ final class Monitor: ObservableObject {
             clear("Stopped", "The local resolver has stopped.")
         } else {
             clear("Exited", "Resolver exit code \(process.terminationStatus). Check ports and policy settings.")
+            notify?("The DNSProxy resolver stopped", "It exited on its own. Open DNSProxy to check ports and settings.")
         }
     }
 
     // AppKit may quit before an asynchronous stop finishes. Join the owned
     // resolver before returning, including when a stop is already in progress.
     func shutdown() {
+        if !active { persist() }
         stop()
         guard let child else { return }
         let deadline = ProcessInfo.processInfo.systemUptime + 3

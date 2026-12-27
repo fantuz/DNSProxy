@@ -36,6 +36,43 @@ enum NativeTools {
         }
     }
 
+    // The resolver refuses --upstream-http=prefer-h3 when libcurl cannot do it.
+    // Read only the fixed capability line it prints with --version.
+    static func http3Supported(versionOutput: String) -> Bool {
+        versionOutput.split(whereSeparator: { $0.isNewline }).contains { $0 == "prefer_h3=yes" }
+    }
+
+    // nil means the bundled resolver could not be asked; the editor then leaves the choice open.
+    static func probeHTTP3() async -> Bool? {
+        guard let helper = resolver else { return nil }
+        let child = Process()
+        let output = Pipe()
+        child.executableURL = helper
+        child.arguments = ["--version"]
+        child.environment = ["NO_PROXY": "*"]
+        child.standardInput = FileHandle.nullDevice
+        child.standardOutput = output
+        child.standardError = FileHandle.nullDevice
+        do { try child.run() } catch { return nil }
+        defer {
+            if child.isRunning && child.processIdentifier > 0 {
+                Darwin.kill(child.processIdentifier, SIGKILL)
+            }
+            child.waitUntilExit()
+        }
+        // Without this the read below would wait for a writer that is this process.
+        try? output.fileHandleForWriting.close()
+        let limit = ProcessInfo.processInfo.systemUptime + 5
+        while child.isRunning {
+            guard ProcessInfo.processInfo.systemUptime < limit else { return nil }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        guard child.terminationStatus == 0 else { return nil }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        guard data.count <= 4096 else { return nil }
+        return http3Supported(versionOutput: String(decoding: data, as: UTF8.self))
+    }
+
     static func validatePolicy(_ arguments: [String]) async throws {
         guard let helper = resolver, arguments.contains("--check-blocklists") else {
             throw MonitorProblem("The bundled policy validator is unavailable.")
