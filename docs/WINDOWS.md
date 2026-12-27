@@ -408,8 +408,8 @@ adapter address (`DNSP_TEST_SECOND_ADDRESS`), without changing adapter settings.
 
 The publishing workflow requires both Windows portable ZIPs, both resolver/service
 setup EXEs, both desktop setup EXEs and both matching runtime-source ZIPs,
-alongside eight Linux daemon packages, four Linux GUI packages and two macOS
-archives. Native Windows/macOS, desktop, packaging and sanitizer checks gate
+alongside eight Linux daemon packages, four Linux GUI packages, one universal
+macOS archive and its disk image. Native Windows/macOS, desktop, packaging and sanitizer checks gate
 publication. The [latest release](https://github.com/fantuz/DNSProxy/releases/latest#downloads) lists all twenty-two deliverables and their `SHA256SUMS` manifest.
 
 ## Build from source

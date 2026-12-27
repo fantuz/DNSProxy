@@ -91,12 +91,12 @@ do not replace its stub listener or symlink as part of service setup.
 
 ## Packages and architectures
 
-The release workflow prepares 24 deliverables plus `SHA256SUMS`.
+The release workflow prepares 22 deliverables plus `SHA256SUMS`.
 Check the [download table](https://github.com/fantuz/DNSProxy/releases/latest#downloads)
 for the packages available in a given release. The full set includes
 eight Linux daemon packages, four Linux GUI packages, two Windows portable ZIPs, two
 resolver/service setup EXEs, two desktop setup EXEs, two matching desktop-runtime
-source ZIPs, two macOS archives and two macOS disk images. Package metadata records the source commit as well as the version.
+source ZIPs, one universal macOS archive and one universal macOS disk image. Package metadata records the source commit as well as the version.
 
 | Distribution | Format | x86-64 | ARM64 |
 | --- | --- | --- | --- |
@@ -213,23 +213,24 @@ existing service command. See the [shared desktop guide](../docs/DESKTOP-GUI.md)
    extracted-package checks, both Windows desktop installer acceptance jobs
    and container checks. Review the exact release commit before approving
    the protected `apple-signing` deployment.
-3. The [signing job](../docs/APPLE-SIGNING.md#release-builds) processes the
-   tested Intel archive first, then Apple Silicon. For each architecture,
-   it signs the app and both standalone tools and submits them together
-   to Apple. After acceptance it staples the app ticket and verifies the
-   final TAR.GZ. It then packages the verified app from each archive in a
-   separate signed and notarized DMG. It checks the image ticket, compares
-   the mounted app with its archive and runs Gatekeeper assessments on both
-   the image and app.
-   The publisher requires four distinct accepted submissions and checks
+3. The [signing job](../docs/APPLE-SIGNING.md#release-builds) first joins the
+   tested Intel and Apple Silicon archives into one universal package, before
+   any credential is loaded, and checks that each slice is the binary its
+   native runner tested. It signs the app and both standalone tools and
+   submits them together to Apple. After acceptance it staples the app ticket
+   and verifies the final TAR.GZ. It then packages the verified app from that
+   archive in a separate signed and notarized DMG. It checks the image ticket,
+   compares the mounted app with its archive and runs Gatekeeper assessments
+   on both the image and app.
+   The publisher requires two distinct accepted submissions and checks
    the commit, architecture and final hashes before computing `SHA256SUMS`.
    Missing approval or a failed check blocks the whole release.
 4. The first successful build for the new version creates the matching
    `vVERSION-modern` tag at the tested commit and publishes a regular GitHub release
    with eight Linux daemon packages, four optional Linux GUI packages, two
    Windows portable ZIPs, two resolver/service setup EXEs, two bundled desktop
-   setup EXEs, two matching GUI-runtime source ZIPs and two native macOS
-   archives plus the two signed DMGs. This gives **24 assets plus `SHA256SUMS`**.
+   setup EXEs, two matching GUI-runtime source ZIPs and one universal macOS
+   archive plus its signed DMG. This gives **22 assets plus `SHA256SUMS`**.
 
 For a manual release, open **DNSProxy modern - test and package → Run workflow**,
 choose protected `master` and enable **publish**. A blank `release_version`
@@ -303,11 +304,11 @@ checksums cover the same installer bytes tested by that run. The desktop
 `-gui-setup.exe` installers and companion `-gui-sources.zip` files described
 above are additional assets; a portable ZIP or service-only setup does not
 include the private GUI runtime.
-macOS downloads are available from v4.2.0 onward as
+macOS downloads are available from v4.2.0 to 4.15.1 as
 `dnsp-modern-VERSION-macos-x86_64.tar.gz` and
 `dnsp-modern-VERSION-macos-arm64.tar.gz`, also covered by `SHA256SUMS`.
-Starting with 4.16.0, releases add `dnsp-modern-VERSION-macos-x86_64.dmg` and
-`dnsp-modern-VERSION-macos-arm64.dmg` to the same manifest.
+Starting with 4.16.0, one `dnsp-modern-VERSION-macos-universal.tar.gz` and one
+`dnsp-modern-VERSION-macos-universal.dmg` serve both architectures in the same manifest.
 The publisher rejects missing, empty, extra, or wrong-version assets, including
 either Windows desktop setup/source pair, Mac archive or DMG, before creating a release tag.
 The publisher does not replace assets of an already-published version.

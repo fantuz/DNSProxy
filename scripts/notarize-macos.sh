@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Usage: bash scripts/notarize-macos.sh dist/macos-$(uname -m)
-# Run only on a trusted native build. The caller owns the temporary keychain.
+#        bash scripts/notarize-macos.sh dist/macos-universal universal
+# Run only on a trusted native build, or on the universal package joined from
+# both by merge-macos-universal.sh. The caller owns the temporary keychain.
 set -euo pipefail
 export LC_ALL=C
 fail() { echo "DNSProxy signing: $*" >&2; exit 1; }
@@ -14,7 +16,11 @@ stage=$(cd "$1" && pwd -P)
 cd "$(dirname "$0")/.."
 arch=${2:-$(uname -m)}
 version=$(cat VERSION)
-[[ $arch == arm64 || $arch == x86_64 ]] || fail 'unsupported architecture'
+[[ $arch == arm64 || $arch == x86_64 || $arch == universal ]] || fail 'unsupported architecture'
+# A release publishes one package for every Mac. Thin packages are for the signing pilot only.
+[[ -z ${DNSP_APPLE_RELEASE:-} || $arch == universal ]] || fail 'a release signs the universal package'
+slices=$arch
+[[ $arch != universal ]] || slices='arm64 x86_64'
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'invalid version'
 archive="dnsp-modern-$version-macos-$arch.tar.gz"
 image="dnsp-modern-$version-macos-$arch.dmg"
@@ -63,7 +69,8 @@ app="$bundle/DNSProxy.app"
 nested=DNSProxy.app/Contents/Helpers/dnsp-modern
 cmp "$bundle/dnsp-modern" "$bundle/$nested" || fail 'embedded resolver differs'
 for item in dnsp-modern dnsp-macos DNSProxy.app/Contents/MacOS/DNSProxy; do
-    [[ $(lipo -archs "$bundle/$item") == "$arch" ]] || fail "wrong architecture for $item"
+    [[ $(lipo -archs "$bundle/$item" | tr ' ' '\n' | sort | xargs) == "$slices" ]] ||
+        fail "wrong architecture for $item"
 done
 
 verify_signature() {
@@ -166,7 +173,7 @@ if [[ -n ${DNSP_APPLE_RELEASE:-} ]]; then
     cp -p "$work/check/LICENSE" "$work/contents/LICENSE"
     ln -s /Applications "$work/contents/Applications"
     chmod 755 "$work/contents"
-    hdiutil create -volname "DNSProxy $version $arch" -srcfolder "$work/contents" \
+    hdiutil create -volname "DNSProxy $version" -srcfolder "$work/contents" \
         -fs HFS+ -format UDZO "$dmg"
     codesign --force --sign "$APPLE_SIGN_ID" --keychain "$APPLE_KEYCHAIN" --timestamp \
         --identifier "io.github.fantuz.DNSProxy.image.$arch" "$dmg"

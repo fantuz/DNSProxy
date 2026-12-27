@@ -22,8 +22,9 @@ permissions:
 jobs:
   native-macos:
     name: macOS ${{ matrix.arch }}
-    # Only the Apple Silicon row has an alternate native runner for the first retry.
-    runs-on: ${{ github.run_attempt == '2' && matrix.retry_runner || matrix.runner }}
+    # GitHub sometimes cannot supply an Apple Silicon runner for one image. Every
+    # even attempt of a re-run tries the row's other image; Intel has only one.
+    runs-on: ${{ matrix.retry_runner && (endsWith(github.run_attempt, '2') || endsWith(github.run_attempt, '4') || endsWith(github.run_attempt, '6') || endsWith(github.run_attempt, '8') || endsWith(github.run_attempt, '0')) && matrix.retry_runner || matrix.runner }}
     timeout-minutes: ${{ matrix.timeout_minutes }}
     strategy:
       fail-fast: false
@@ -69,6 +70,8 @@ jobs:
             exit 1
           fi
           "$portable/dnsp-modern" --version
+      - name: Join two real slices with Apple's lipo and codesign, as the release does
+        run: bash tests/test_merge_universal.sh
       - name: Open the native monitor and test resolver ownership without Homebrew
         run: |
           set -o pipefail

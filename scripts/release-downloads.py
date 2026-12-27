@@ -18,7 +18,7 @@ LINK = re.compile(r"(?<=\]\()[^)\s]+(?=\))")
 
 
 def downloads(version, repository, *, macos=True, windows_arm64=True, gui=True,
-              windows_installer=True, windows_gui=True, disk_images=None):
+              windows_installer=True, windows_gui=True, universal=None):
     if not re.fullmatch(VERSION, version):
         raise ValueError("Expected a MAJOR.MINOR.PATCH release version")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
@@ -62,18 +62,18 @@ def downloads(version, repository, *, macos=True, windows_arm64=True, gui=True,
     if macos:
         numbers = tuple(map(int, version.split(".")))
         native = numbers >= (4, 16, 0)
-        # Preview new releases with images. Historical refreshes use the
-        # actual asset list and must never invent a link.
-        if disk_images is None:
-            disk_images = native
-        if disk_images:
-            row("macOS 15 or later", "Apple Silicon", "Intel")
-            row("---", "---", "---")
+        # From 4.16.0 one universal archive and disk image serve every Mac.
+        # Historical refreshes use the actual asset list and must never invent a link.
+        if universal is None:
+            universal = native
+        if universal:
+            row("macOS 15 or later", "Apple Silicon and Intel")
+            row("---", "---")
             for label, kind, ext in (("Desktop monitor", "DMG", "dmg"),
                                      ("Full archive with CLI and service helper", "TAR.GZ", "tar.gz")):
-                row(label, *(asset(kind, f"dnsp-modern-{version}-macos-{arch}.{ext}")
-                             for arch in ("arm64", "x86_64")))
-            lines.extend(["", "Verify the DMG, open it and drag **DNSProxy.app** to **Applications**. "
+                row(label, asset(kind, f"dnsp-modern-{version}-macos-universal.{ext}"))
+            lines.extend(["", "The same download runs natively on Apple Silicon and Intel Macs. "
+                          "Verify the DMG, open it and drag **DNSProxy.app** to **Applications**. "
                           "Eject the image before launching the app. The full archive includes the "
                           "same signed and notarized app, the CLI and the service helper.", ""])
         else:
@@ -166,8 +166,8 @@ def validate(notes, repository, tag, available, *, root=None, previous_tag=None)
 
 
 def render(version, repository, assets=None, previous_tag=None, root=ROOT):
-    images = True if assets and any(name.endswith(".dmg") for name in assets) else None
-    block, expected = downloads(version, repository, disk_images=images)
+    joined = True if assets and any("-macos-universal." in name for name in assets) else None
+    block, expected = downloads(version, repository, universal=joined)
     tag = f"v{version}-modern"
     source = root / "docs" / "releases" / f"{version}.md"
     content = source.read_text(encoding="utf-8").strip() if source.is_file() else ""
@@ -205,18 +205,17 @@ def refresh(release, repository):
     available = {asset["name"] for asset in release["assets"]
                  if asset.get("state", "uploaded") == "uploaded" and asset.get("size", 1) > 0}
     # Older releases have no macOS packages. Never add broken links to them;
-    # if either architecture is present, require the complete pair.
-    macos = any(name.endswith(("-macos-x86_64.tar.gz", "-macos-arm64.tar.gz")) for name in available)
-    disk_images = any(asset["name"].endswith(".dmg") for asset in release["assets"])
-    if disk_images and not macos:
-        raise ValueError("Release is missing macOS archives")
+    # if either architecture is present, require the complete pair. A universal
+    # release needs both its archive and its disk image.
+    universal = any("-macos-universal." in asset["name"] for asset in release["assets"])
+    macos = universal or any(name.endswith(("-macos-x86_64.tar.gz", "-macos-arm64.tar.gz")) for name in available)
     windows_arm64 = any(name.endswith('-windows-arm64-poc.zip') for name in available)
     gui = any(name.startswith(("dnsp-modern-gui_", "dnsp-modern-gui-")) for name in available)
     windows_installer = any(name.endswith(('-windows-amd64-setup.exe', '-windows-arm64-setup.exe')) for name in available)
     windows_gui = any(name.endswith(('-gui-setup.exe', '-gui-sources.zip')) for name in available)
     block, expected = downloads(match.group(1), repository, macos=macos, windows_arm64=windows_arm64,
                                 gui=gui, windows_installer=windows_installer, windows_gui=windows_gui,
-                                disk_images=disk_images)
+                                universal=universal)
     missing = expected - available
     if missing:
         raise ValueError("Release is missing downloads: " + ", ".join(sorted(missing)))

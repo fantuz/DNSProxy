@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tarfile
@@ -18,16 +19,30 @@ promotion = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(promotion)
 VERSION = (ROOT / 'VERSION').read_text().strip()
 COMMIT = 'a' * 40
-IDS = {'x86_64': 'f8911204-ad35-43ce-a2f4-80a3d46d5abc', 'arm64': 'f40d30ea-76c0-4acb-b830-c373d10b6820'}
-IMAGE_IDS = {'x86_64': 'ae01817b-7d06-49fd-b6a0-1da512db98c9', 'arm64': '0819dd23-64ce-4402-9348-fc36d5fbf8ac'}
+APP_ID = 'f8911204-ad35-43ce-a2f4-80a3d46d5abc'
+IMAGE_ID = 'ae01817b-7d06-49fd-b6a0-1da512db98c9'
+THIN = ('x86_64', 'arm64')
+CPU = {'x86_64': 0x01000007, 'arm64': 0x0100000c}
 APP = 'DNSProxy.app/Contents'
 MONITOR = 'Finder monitor: native SwiftUI and Charts, no Homebrew required'
 GTK = 'Optional GUI: GTK 4/PyGObject/Cairo from Homebrew; source included under gui/'
+
+
+def fat(label, cpus=('x86_64', 'arm64'), magic=0xcafebabe, image=b'\xcf\xfa\xed\xfe', overlap=False):
+    """A minimal universal file: the fat header, then one tiny 64-bit image per slice."""
+    body = image + label
+    offsets = [48 + index * (0 if overlap else len(body)) for index in range(len(cpus))]
+    header = struct.pack('>II', magic, len(cpus))
+    for cpu, offset in zip(cpus, offsets):
+        header += struct.pack('>IIIII', CPU.get(cpu, 0x12), 0, offset, len(body), 0)
+    return header.ljust(48, b'\0') + body * len(cpus)
+
+
 NATIVE_FILES = {
-    'dnsp-modern': (b'resolver', 0o755),
-    'dnsp-macos': (b'helper', 0o755),
-    f'{APP}/MacOS/DNSProxy': (b'monitor', 0o755),
-    f'{APP}/Helpers/dnsp-modern': (b'resolver', 0o755),
+    'dnsp-modern': (fat(b'resolver'), 0o755),
+    'dnsp-macos': (fat(b'helper'), 0o755),
+    f'{APP}/MacOS/DNSProxy': (fat(b'monitor'), 0o755),
+    f'{APP}/Helpers/dnsp-modern': (fat(b'resolver'), 0o755),
     f'{APP}/Info.plist': (b'plist', 0o644),
     f'{APP}/Resources/MACOS-GUI.md': (b'guide', 0o644),
 }
@@ -46,19 +61,22 @@ class PromotionTests(unittest.TestCase):
         self.assets = self.root / 'release-assets'
         self.assets.mkdir()
         self.signed.mkdir()
-        for arch in IDS:
-            self.package(arch)
-        for name in snapshot(self.signed):
-            if name.endswith(('.tar.gz', '.tar.gz.sha256')):
-                (self.assets / name).write_bytes(b'original ' + name.encode())
+        self.package()
+        # The two tested packages the native jobs uploaded. Promotion replaces them.
+        self.thin = [f'dnsp-modern-{VERSION}-macos-{arch}{ext}' for arch in THIN
+                     for ext in ('.tar.gz', '.tar.gz.sha256')]
+        for name in self.thin:
+            (self.assets / name).write_bytes(b'tested ' + name.encode())
         (self.assets / 'other.deb').write_bytes(b'unaffected')
 
-    def package(self, arch, change=None, members=('./BUILD-INFO.txt',), files=None, version=VERSION):
+    def package(self, arch='universal', change=None, members=('./BUILD-INFO.txt',), files=None, version=VERSION):
         # Regenerate both hashes after a deliberate metadata change so the
         # archive check, rather than a stale sidecar, must catch it.
         info = (f'DNSProxy {version}\nSource commit: {COMMIT}\nArchitecture: {arch}\n'
-                f'Compilation profile: release\n{MONITOR}\nSigning: Developer ID Application signed. '
-                'Apple notarization accepted. DNSProxy.app has a stapled ticket.\n')
+                f'Slices: x86_64 arm64\nCompilation profile: release\n{MONITOR}\n'
+                'Signing: Developer ID Application signed. '
+                'Apple notarization accepted. DNSProxy.app has a stapled ticket.\n'
+                '\n[x86_64] DNSProxy 0.0.0\n[x86_64] Architecture: x86_64\n[arm64] Architecture: arm64\n')
         if change:
             info = info.replace(*change)
         archive = self.signed / f'dnsp-modern-{version}-macos-{arch}.tar.gz'
@@ -80,14 +98,14 @@ class PromotionTests(unittest.TestCase):
         sidecar = self.signed / (archive.name + '.sha256')
         sidecar.write_bytes(f'{digest}  {archive.name}\n'.encode())
         receipt = self.signed / f'notarization-{arch}.json'
-        receipt.write_text(json.dumps({'id': IDS[arch], 'status': 'Accepted', 'commit': COMMIT,
+        receipt.write_text(json.dumps({'id': APP_ID, 'status': 'Accepted', 'commit': COMMIT,
                                        'arch': arch, 'sha256': digest}))
         image = self.signed / f'dnsp-modern-{version}-macos-{arch}.dmg'
         image.write_bytes(b'stapled disk image for ' + arch.encode())
         image_hash = hashlib.sha256(image.read_bytes()).hexdigest()
         (self.signed / (image.name + '.sha256')).write_bytes(f'{image_hash}  {image.name}\n'.encode())
         (self.signed / f'notarization-{arch}-dmg.json').write_text(json.dumps({
-            'id': IMAGE_IDS[arch], 'status': 'Accepted', 'commit': COMMIT, 'arch': arch,
+            'id': IMAGE_ID, 'status': 'Accepted', 'commit': COMMIT, 'arch': arch,
             'sha256': image_hash, 'archive_sha256': digest,
         }))
         return archive, sidecar, receipt
@@ -98,10 +116,12 @@ class PromotionTests(unittest.TestCase):
             promotion.promote(self.signed, self.assets, commit)
         self.assertEqual(snapshot(self.assets), before)
 
-    def test_cli_replaces_archives_and_adds_both_images_with_sidecars(self):
+    def test_cli_replaces_both_tested_archives_with_the_universal_archive_and_image(self):
         signed = snapshot(self.signed)
-        expected = snapshot(self.assets)
+        expected = {name: data for name, data in snapshot(self.assets).items() if name not in self.thin}
         expected.update((name, data) for name, data in signed.items() if not name.endswith('.json'))
+        self.assertEqual(set(expected), {'other.deb'} | {
+            f'dnsp-modern-{VERSION}-macos-universal{ext}' for ext in ('.tar.gz', '.tar.gz.sha256', '.dmg', '.dmg.sha256')})
         subprocess.run([sys.executable, str(SCRIPT), 'signed', 'release-assets', COMMIT],
                        cwd=self.root, check=True, capture_output=True)
         self.assertEqual(snapshot(self.assets), expected)
@@ -109,11 +129,11 @@ class PromotionTests(unittest.TestCase):
         self.assertEqual(set(self.root.iterdir()), {self.assets, self.signed})
 
     def test_image_bound_to_exact_archive_and_distinct_acceptance(self):
-        receipt = self.signed / 'notarization-arm64-dmg.json'
+        receipt = self.signed / 'notarization-universal-dmg.json'
         data = json.loads(receipt.read_bytes())
-        for key, value in [('id', IDS['arm64']), ('id', IMAGE_IDS['x86_64']), ('status', 'In Progress'),
+        for key, value in [('id', APP_ID), ('status', 'In Progress'),
                            ('commit', 'b' * 40), ('sha256', 'c' * 64), ('archive_sha256', 'd' * 64),
-                           ('arch', 'x86_64')]:
+                           ('arch', 'x86_64'), ('arch', 'arm64')]:
             with self.subTest(key=key, value=value):
                 receipt.write_text(json.dumps({**data, key: value}))
                 self.reject()
@@ -121,10 +141,12 @@ class PromotionTests(unittest.TestCase):
         self.reject()
 
     def test_tampered_or_untrusted_disk_image(self):
-        image = self.signed / f'dnsp-modern-{VERSION}-macos-arm64.dmg'
-        (self.assets / image.name).write_bytes(b'from untrusted CI')
-        self.reject()
-        (self.assets / image.name).unlink()
+        image = self.signed / f'dnsp-modern-{VERSION}-macos-universal.dmg'
+        for untrusted in (image.name, image.name.replace('.dmg', '.tar.gz'), 'stale.dmg'):
+            with self.subTest(untrusted=untrusted):
+                (self.assets / untrusted).write_bytes(b'from untrusted CI')
+                self.reject()
+                (self.assets / untrusted).unlink()
         image.write_bytes(b'changed after signing')
         self.reject()
         (self.signed / (image.name + '.sha256')).write_bytes(
@@ -132,9 +154,9 @@ class PromotionTests(unittest.TestCase):
         self.reject()
 
     def test_wrong_or_duplicate_submission_leaves_both_packages_untouched(self):
-        receipt = self.signed / 'notarization-arm64.json'
+        receipt = self.signed / 'notarization-universal.json'
         data = json.loads(receipt.read_bytes())
-        for field, value in [('status', 'Invalid'), ('id', IDS['x86_64'].upper()), ('id', 'not-a-uuid'),
+        for field, value in [('status', 'Invalid'), ('id', IMAGE_ID), ('id', IMAGE_ID.upper()), ('id', 'not-a-uuid'),
                              ('arch', 'x86_64'), ('commit', 'b' * 40), ('sha256', '0' * 64)]:
             with self.subTest(field=field, value=value):
                 receipt.write_text(json.dumps({**data, field: value}))
@@ -147,9 +169,9 @@ class PromotionTests(unittest.TestCase):
         self.reject()
 
     def test_changed_package_or_mislabeled_checksum(self):
-        archive, sidecar, _ = self.package('arm64')
+        archive, sidecar, _ = self.package()
         checksum = sidecar.read_bytes()
-        for bad in (checksum.replace(b'arm64', b'x86_64'), checksum * 2, b'0' * 64 + checksum[64:]):
+        for bad in (checksum.replace(b'universal', b'x86_64'), checksum * 2, b'0' * 64 + checksum[64:]):
             sidecar.write_bytes(bad)
             self.reject()
         sidecar.write_bytes(checksum)
@@ -157,7 +179,10 @@ class PromotionTests(unittest.TestCase):
         self.reject()
 
     def test_inner_record_must_match_both_receipt_and_release_plan(self):
-        for change in [(VERSION, '0.0.0'), (COMMIT, 'b' * 40), ('arm64', 'x86_64'),
+        for change in [(f'DNSProxy {VERSION}', 'DNSProxy 0.0.0'), (COMMIT, 'b' * 40),
+                       ('Architecture: universal', 'Architecture: arm64'),
+                       ('Architecture: universal', 'Architecture: universal\nArchitecture: arm64'),
+                       ('Slices: x86_64 arm64', 'Slices: arm64'), ('Slices: x86_64 arm64\n', ''),
                        ('Compilation profile: release', 'Compilation profile: baseline'),
                        ('Compilation profile:', 'Compilation profile: release\nCompilation profile:'),
                        (MONITOR, ''), (MONITOR, GTK), (MONITOR, MONITOR + '\n' + GTK),
@@ -165,16 +190,16 @@ class PromotionTests(unittest.TestCase):
                        ('Apple notarization accepted.', 'No Apple notarization requested.'),
                        ('Signing:', 'Signing: ad-hoc\nSigning:')]:
             with self.subTest(change=change):
-                self.package('arm64', change)
+                self.package(change=change)
                 self.reject()
         for members in [('other.txt',), ('./BUILD-INFO.txt', 'BUILD-INFO.txt'),
                         ('./BUILD-INFO.txt', '../unexpected')]:
             with self.subTest(members=members):
-                self.package('arm64', members=members)
+                self.package(members=members)
                 self.reject()
 
     def test_native_release_needs_complete_executable_app_and_cli(self):
-        self.package('arm64', files={})
+        self.package(files={})
         self.reject()
         for name, (data, mode) in NATIVE_FILES.items():
             for replacement in [None, (b'', mode), (None, mode)]:
@@ -183,20 +208,37 @@ class PromotionTests(unittest.TestCase):
                     del files[name]
                     if replacement is not None:
                         files[name] = replacement
-                    self.package('arm64', files=files)
+                    self.package(files=files)
                     self.reject()
             if mode == 0o755:
                 for bad_mode in (0o644, 0o700, 0o775, 0o4755):
                     with self.subTest(path=name, mode=oct(bad_mode)):
-                        self.package('arm64', files={**NATIVE_FILES, name: (data, bad_mode)})
+                        self.package(files={**NATIVE_FILES, name: (data, bad_mode)})
                         self.reject()
+
+    def test_every_executable_holds_exactly_the_two_supported_slices(self):
+        thin = b'\xcf\xfa\xed\xfe' + b'one architecture only'
+        broken = [thin, b'', fat(b'x', cpus=('arm64',)), fat(b'x', cpus=('arm64', 'arm64')),
+                  fat(b'x', cpus=('x86_64', 'ppc')), fat(b'x', cpus=('x86_64', 'arm64', 'arm64')),
+                  fat(b'x', magic=0xcafebabf), fat(b'x', image=b'\xce\xfa\xed\xfe'),
+                  fat(b'x', overlap=True), fat(b'x')[:-1], fat(b'x')[:40]]
+        for name, (_, mode) in NATIVE_FILES.items():
+            if mode != 0o755:
+                continue
+            for index, data in enumerate(broken):
+                with self.subTest(path=name, case=index):
+                    self.package(files={**NATIVE_FILES, name: (data, mode)})
+                    self.reject()
+        # The two real layouts lipo writes: either slice may come first.
+        for order in (('x86_64', 'arm64'), ('arm64', 'x86_64')):
+            promotion.check_universal('fixture', fat(b'x', cpus=order))
 
     def test_native_release_rejects_aliases_and_legacy_contents(self):
         for name in ('./dnsp-modern', f'{APP}/MacOS/dnsproxy', 'DNSProxy.app', f'{APP}/Resources',
                      'gui/dnsp-gui-macos',
                      f'{APP}/Resources/gui/launcher.py', 'update-blocklist.py'):
             with self.subTest(member=name):
-                self.package('arm64', files={**NATIVE_FILES, name: (b'extra', 0o755)})
+                self.package(files={**NATIVE_FILES, name: (b'extra', 0o755)})
                 self.reject()
 
     def test_historical_archive_can_still_be_inspected(self):
@@ -205,6 +247,8 @@ class PromotionTests(unittest.TestCase):
                        f'{APP}/Resources/gui/launcher.py': (b'gtk', 0o644),
                        'update-blocklist.py': (b'updater', 0o644)})
         archive, _, _ = self.package('arm64', (MONITOR, GTK), files=legacy, version='4.15.1')
+        for stale in self.signed.glob('*4.15.1*'):
+            self.addCleanup(stale.unlink, missing_ok=True)
         promotion.check_build(archive, '4.15.1', COMMIT, 'arm64')
         with self.assertRaises(ValueError):
             promotion.check_build(archive, '4.15.1', 'b' * 40, 'arm64')

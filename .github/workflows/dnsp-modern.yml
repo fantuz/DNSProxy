@@ -68,6 +68,7 @@ jobs:
       windows: ${{ steps.pr.outputs.windows }}
       macos: ${{ steps.pr.outputs.macos }}
       homebrew: ${{ steps.pr.outputs.homebrew }}
+      homebrew_pinned: ${{ steps.pr.outputs.homebrew_pinned }}
       measure_macos: ${{ steps.pr.outputs.measure_macos }}
       gui: ${{ steps.pr.outputs.gui }}
       containers: ${{ steps.pr.outputs.containers }}
@@ -128,10 +129,15 @@ jobs:
           check_paths windows "${common[@]}" bench/ tests/ packaging/windows/ docs/WINDOWS.md \
             scripts/build-windows.sh scripts/build-windows-installer.ps1 scripts/bundle-windows.py scripts/build-windows-gui-bundle.py packaging/windows/gui-bootstrap.py tools/desktop-gui/ scripts/run-windows-tests.py ci/ scripts/update-blocklist.py docs/BLOCKLISTS.md .github/workflows/dnsp-modern-windows.yml .github/workflows/dnsp-windows-gui.yml
           check_paths macos "${common[@]}" bench/ tests/ packaging/macos/ docs/MACOS.md tools/native-macos/ scripts/test-native-macos.sh \
-            scripts/build-macos.sh scripts/measure-macos-build.py tools/desktop-gui/ scripts/update-blocklist.py docs/BLOCKLISTS.md docs/MACOS-GUI.md docs/DESKTOP-GUI.md scripts/homebrew-intel-runtime.py .github/workflows/dnsp-modern-macos.yml
+            scripts/build-macos.sh scripts/merge-macos-universal.sh scripts/promote-notarized.py scripts/measure-macos-build.py tools/desktop-gui/ scripts/update-blocklist.py docs/BLOCKLISTS.md docs/MACOS-GUI.md docs/DESKTOP-GUI.md scripts/homebrew-intel-runtime.py .github/workflows/dnsp-modern-macos.yml
           check_paths homebrew tests/check_macos_window.swift tests/test_gui_native.py Formula/ scripts/homebrew-pin.py tests/test_homebrew_pin.py tests/test_homebrew_reconcile.py \
             scripts/homebrew-intel-runtime.py tests/test_homebrew_intel_runtime.py scripts/build-macos.sh \
             packaging/macos/ tools/desktop-gui/ tools/native-macos/ VERSION docs/MACOS.md .github/workflows/dnsp-modern-homebrew.yml
+          # The pinned build compiles the published tag, not this change. Run its two Mac
+          # jobs only when the recipe, the pin tools or the steps that drive it change.
+          check_paths homebrew_pinned Formula/ scripts/homebrew-pin.py tests/test_homebrew_pin.py tests/test_homebrew_reconcile.py \
+            scripts/homebrew-intel-runtime.py tests/test_homebrew_intel_runtime.py tests/check_macos_window.swift \
+            .github/workflows/dnsp-modern-homebrew.yml .github/workflows/dnsp-modern.yml
           check_paths measure_macos scripts/build-macos.sh scripts/measure-macos-build.py .github/workflows/dnsp-modern-macos.yml
           check_paths gui "${ubuntu_common[@]}" packaging/gui/ scripts/build-gui-deb.sh scripts/test-gui-package.py tools/desktop-gui/ tools/linux-gui/ 'tests/test_gui_*.py' \
             docs/LINUX-GUI.md docs/DESKTOP-GUI.md docs/MACOS-GUI.md docs/images/ scripts/build-windows-gui-bundle.py packaging/windows/ .github/workflows/dnsp-linux-gui-poc.yml .github/workflows/dnsp-windows-gui.yml
@@ -409,6 +415,7 @@ jobs:
     uses: ./.github/workflows/dnsp-modern-homebrew.yml
     with:
       ref: ${{ needs.plan.outputs.staged_release_commit }}
+      pinned: ${{ needs.plan.outputs.homebrew_pinned == 'true' }}
 
   gui-runtime:
     needs: plan
@@ -479,7 +486,7 @@ jobs:
           PY
 
   notarize:
-    name: Sign and notarize both tested macOS archives and disk images
+    name: Join, sign and notarize the universal macOS archive and disk image
     outputs:
       artifact: ${{ steps.apple.outputs.artifact-id }}
     if: >-
@@ -497,8 +504,8 @@ jobs:
     permissions:
       contents: read
     runs-on: macos-15-intel
-    # Four sequential Apple submissions, each with a 30-minute timeout.
-    timeout-minutes: 135
+    # Two sequential Apple submissions, each with a 30-minute timeout.
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -516,7 +523,9 @@ jobs:
           STAGED_COMMIT: ${{ needs.plan.outputs.staged_release_commit }}
           REQUESTED_VERSION: ${{ inputs.release_version }}
         run: bash scripts/stage-apple-release.sh
-      - name: Sign, submit to Apple and verify each extracted archive and mounted image
+      - name: Join the two tested builds into one universal package before loading credentials
+        run: bash scripts/merge-macos-universal.sh dist/macos-x86_64 dist/macos-arm64 dist/macos-universal
+      - name: Sign, submit to Apple and verify the extracted archive and mounted image
         env:
           DNSP_APPLE_MODE: notarize
           DNSP_APPLE_RELEASE: ${{ needs.plan.outputs.commit }}
@@ -569,11 +578,11 @@ jobs:
           artifact-ids: ${{ needs.notarize.outputs.artifact }}
           merge-multiple: true
           path: signed
-      - name: Require four Apple acceptances before generating release checksums
+      - name: Require both Apple acceptances before generating release checksums
         env:
           RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
         run: python3 scripts/promote-notarized.py signed release-assets "$RELEASE_COMMIT"
-      - name: Publish Linux packages, Windows installers and ZIPs, macOS archives and disk images, and checksums
+      - name: Publish Linux packages, Windows installers and ZIPs, the macOS archive and disk image, and checksums
         id: release
         shell: bash
         env:

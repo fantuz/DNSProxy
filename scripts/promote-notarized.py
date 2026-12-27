@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Require Apple acceptance for both macOS archives and both disk images."""
+"""Require Apple acceptance for the universal macOS archive and its disk image."""
 import argparse
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import struct
 import sys
 import tarfile
 import tempfile
@@ -20,11 +21,39 @@ EXECUTABLES = {'dnsp-modern', 'dnsp-macos', f'{APP}/MacOS/DNSProxy', f'{APP}/Hel
 NATIVE_FILES = EXECUTABLES | {f'{APP}/Info.plist', f'{APP}/Resources/MACOS-GUI.md'}
 NATIVE_DIRS = {str(parent).casefold() for path in NATIVE_FILES for parent in PurePosixPath(path).parents}
 GTK_PATHS = ('gui', f'{APP}/Resources/gui'.casefold(), 'update-blocklist.py')
+THIN = ('x86_64', 'arm64')
+# Mach-O CPU types for the two supported Macs: CPU_TYPE_X86_64 and CPU_TYPE_ARM64.
+SLICES = {0x01000007: 'x86_64', 0x0100000c: 'arm64'}
+MAX_EXECUTABLE = 64 << 20
+
+
+def check_universal(name, data):
+    """Read the fat header in place. A release executable holds exactly one
+    64-bit slice for each supported Mac, inside the file and not overlapping."""
+    if len(data) < 8 or struct.unpack('>II', data[:8]) != (0xcafebabe, len(SLICES)):
+        raise ValueError(f'Expected a universal executable with two slices: {name}')
+    found, ranges = set(), []
+    for index in range(len(SLICES)):
+        entry = data[8 + 20 * index:28 + 20 * index]
+        if len(entry) != 20:
+            raise ValueError(f'Truncated universal header: {name}')
+        cpu, _, offset, size, _ = struct.unpack('>IIIII', entry)
+        if cpu not in SLICES or SLICES[cpu] in found:
+            raise ValueError(f'Unexpected or repeated architecture in {name}')
+        found.add(SLICES[cpu])
+        # Every slice is a little-endian 64-bit Mach-O image past the header.
+        if offset < 48 or not size or offset + size > len(data) or data[offset:offset + 4] != b'\xcf\xfa\xed\xfe':
+            raise ValueError(f'Invalid {SLICES[cpu]} slice in {name}')
+        ranges.append((offset, offset + size))
+    ranges.sort()
+    if ranges[0][1] > ranges[1][0]:
+        raise ValueError(f'Overlapping slices in {name}')
 
 
 def check_build(archive, version, commit, arch):
     # Inspect in place. Never extract or run release files on the publisher.
     native = tuple(map(int, version.split('.'))) >= (4, 16, 0)
+    universal = arch == 'universal'
     missing = NATIVE_FILES.copy() if native else set()
     seen = set()
     lines = None
@@ -49,6 +78,11 @@ def check_build(archive, version, commit, arch):
                         raise ValueError(f'Invalid {name} in {archive.name}')
                     if path in EXECUTABLES and member.mode != 0o755:
                         raise ValueError(f'Expected 0755 for {name} in {archive.name}')
+                    if path in EXECUTABLES and universal:
+                        if member.size > MAX_EXECUTABLE:
+                            raise ValueError(f'Unexpected size for {name} in {archive.name}')
+                        with package.extractfile(member) as code:
+                            check_universal(f'{name} in {archive.name}', code.read())
                     missing.remove(path)
             if name != PurePosixPath('BUILD-INFO.txt'):
                 continue
@@ -62,6 +96,8 @@ def check_build(archive, version, commit, arch):
         raise ValueError(f'Missing native files in {archive.name}: {", ".join(sorted(missing))}')
     fields = [('DNSProxy ', version), ('Source commit: ', commit),
               ('Architecture: ', arch), ('Signing: ', SIGNING)]
+    if universal:
+        fields.append(('Slices: ', ' '.join(THIN)))
     if native:
         if any(line.startswith('Optional GUI:') for line in lines):
             raise ValueError(f'Legacy desktop marker in {archive.name}')
@@ -104,40 +140,39 @@ def promote(signed, assets, commit):
     version = (ROOT / 'VERSION').read_text(encoding='ascii').strip()
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version) or not re.fullmatch(r'[0-9a-f]{40}', commit):
         raise ValueError('Expected a release version and full commit SHA')
-    packages = {arch: f'dnsp-modern-{version}-macos-{arch}' for arch in ('x86_64', 'arm64')}
-    originals = {name + ext for name in packages.values() for ext in ('.tar.gz', '.tar.gz.sha256')}
-    images = {name + ext for name in packages.values() for ext in ('.dmg', '.dmg.sha256')}
-    payload = originals | images
-    expected = payload | {f'notarization-{arch}{kind}.json' for arch in packages for kind in ('', '-dmg')}
+    name = f'dnsp-modern-{version}-macos-universal'
+    # The native jobs upload one tested package for each architecture. The
+    # protected signing job joins them, so they leave the release set here.
+    superseded = {f'dnsp-modern-{version}-macos-{arch}{ext}' for arch in THIN for ext in ('.tar.gz', '.tar.gz.sha256')}
+    payload = {name + ext for ext in ('.tar.gz', '.tar.gz.sha256', '.dmg', '.dmg.sha256')}
+    expected = payload | {'notarization-universal.json', 'notarization-universal-dmg.json'}
     if {p.name for p in signed.iterdir()} != expected:
-        raise ValueError('Expected two signed Mac archives, two images, four checksums and four receipts')
-    if any(p.name.endswith(('.dmg', '.dmg.sha256')) for p in assets.iterdir()):
-        raise ValueError('Only the protected signing job may supply disk images')
-    for folder, names in ((signed, expected), (assets, originals)):
-        for name in names:
-            path = folder / name
+        raise ValueError('Expected one signed universal Mac archive, one image, two checksums and two receipts')
+    if any(p.name.endswith(('.dmg', '.dmg.sha256')) or '-macos-universal' in p.name for p in assets.iterdir()):
+        raise ValueError('Only the protected signing job may supply the universal package and disk image')
+    for folder, names in ((signed, expected), (assets, superseded)):
+        for item in names:
+            path = folder / item
             if path.is_symlink() or not path.is_file():
                 raise ValueError(f'Expected a regular file: {path}')
 
     # Validate the staged bytes that will actually be renamed. A failed check
-    # on either architecture leaves both original packages and sidecars intact.
+    # leaves both tested packages and their sidecars intact.
     with tempfile.TemporaryDirectory(dir=assets) as directory:
         stage = Path(directory)
-        for name in payload:
-            shutil.copyfile(signed / name, stage / name)
-        ids = set()
-        for arch, name in packages.items():
-            archive = stage / (name + '.tar.gz')
-            app_id, digest = check_receipt(signed / f'notarization-{arch}.json', archive, commit, arch)
-            check_build(archive, version, commit, arch)
-            image_id, _ = check_receipt(signed / f'notarization-{arch}-dmg.json',
-                                        stage / (name + '.dmg'), commit, arch, digest)
-            for submission in (app_id, image_id):
-                if submission in ids:
-                    raise ValueError('Duplicate Apple submission ID')
-                ids.add(submission)
-        for name in payload:
-            (stage / name).replace(assets / name)
+        for item in payload:
+            shutil.copyfile(signed / item, stage / item)
+        archive = stage / (name + '.tar.gz')
+        app_id, digest = check_receipt(signed / 'notarization-universal.json', archive, commit, 'universal')
+        check_build(archive, version, commit, 'universal')
+        image_id, _ = check_receipt(signed / 'notarization-universal-dmg.json',
+                                    stage / (name + '.dmg'), commit, 'universal', digest)
+        if app_id == image_id:
+            raise ValueError('Duplicate Apple submission ID')
+        for item in payload:
+            (stage / item).replace(assets / item)
+        for item in superseded:
+            (assets / item).unlink()
 
 
 def main():
@@ -150,7 +185,7 @@ def main():
         promote(args.signed, args.assets, args.commit)
     except (ValueError, OSError, EOFError, tarfile.TarError) as error:
         sys.exit(str(error))
-    print(f'Verified and promoted notarized Intel and Apple Silicon archives and images for {args.commit}.')
+    print(f'Verified and promoted the notarized universal Mac archive and image for {args.commit}.')
 
 
 if __name__ == '__main__':

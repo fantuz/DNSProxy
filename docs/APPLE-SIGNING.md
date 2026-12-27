@@ -8,26 +8,35 @@ Merging a new `VERSION` into protected `master` starts the
 from that branch follows the same signing checks. A tag push cannot start
 signing or publish a release.
 
-Starting with **4.16.0**, both Intel and Apple Silicon releases provide a
-DMG and a TAR.GZ. Each pair contains the same [SwiftUI app](MACOS-GUI.md)
-with its own resolver. All monitor features, including the advanced controls,
+Starting with **4.16.0**, a release provides one universal DMG and one
+universal TAR.GZ for Intel and Apple Silicon Macs. Both contain the same
+[SwiftUI app](MACOS-GUI.md) with its own resolver.
+All monitor features, including the advanced controls,
 run on macOS 15 or later without Homebrew, GTK or Python. **4.15.1** was the
-first Developer ID signed and notarized release. It shipped only TAR.GZ
-archives on macOS and its desktop launcher required Homebrew GTK and Python.
+first Developer ID signed and notarized release. It shipped one TAR.GZ
+archive for each architecture and its desktop launcher required Homebrew GTK
+and Python.
 
 1. Review the release commit, workflow changes and native macOS test results
    before approving the `apple-signing` deployment. Reject unexpected runs.
    Approval gives the job access to the signing identity and Apple API key.
-2. The job uses the tested archives from this run, Intel first and then
-   Apple Silicon. It checks the input, signs the resolver and service helper,
-   embeds the signed resolver in `DNSProxy.app` and signs the app. Each
-   signature uses the hardened runtime and a secure timestamp.
-3. For each architecture, Apple receives the app and both standalone tools.
-   The job requires an `Accepted` response, staples the ticket to the app
-   and verifies the signatures, ticket and checksums after repackaging.
-   The standalone tools cannot carry a stapled ticket.
+2. The job uses the two tested archives from this run, one built on an Intel
+   runner and one on Apple Silicon. Before it loads any credential it joins
+   them into one universal package with Apple's `lipo`
+   ([`merge-macos-universal.sh`](../scripts/merge-macos-universal.sh)). The
+   join refuses packages from another commit, packages that do not match
+   their checksums, and any difference outside the executables. It extracts
+   each slice again and requires it to be byte-identical to the binary the
+   native runner tested. Nothing from either package is executed.
+3. The job signs the joined resolver and service helper, embeds the signed
+   resolver in `DNSProxy.app` and signs the app. Each signature uses the
+   hardened runtime and a secure timestamp. Apple receives the app and both
+   standalone tools in one submission. The job requires an `Accepted`
+   response, staples the ticket to the app and verifies the signatures,
+   ticket and checksums after repackaging. The standalone tools cannot carry
+   a stapled ticket. A release never signs a single-architecture package.
 4. The protected signing job builds a compressed, read-only DMG from the
-   verified app extracted from each final TAR.GZ. The image also contains
+   verified app extracted from the final TAR.GZ. The image also contains
    the license and an Applications shortcut. It receives its own timestamped
    Developer ID signature and a separate submission to Apple. Only after
    `Accepted` does the job staple and validate the image ticket. It checks
@@ -35,11 +44,14 @@ archives on macOS and its desktop launcher required Homebrew GTK and Python.
    read-only, compares the app with the archive, checks the app signature,
    embedded resolver, ticket and Gatekeeper assessment, then detaches it.
    The signing job never launches the mounted app or its resolver.
-5. Publication requires both archives, both disk images and all other
+5. Publication requires the universal archive, its disk image and all other
    [release checks](../packaging/README-packaging.md#automatic-and-manual-releases).
-   The publisher checks four distinct Apple submission IDs against the
-   exact commit, architecture and final file hashes. Each image receipt also
-   records its source archive's hash. A missing or failed check blocks the
+   The publisher checks two distinct Apple submission IDs against the
+   exact commit and final file hashes. The image receipt also records its
+   source archive's hash. Without running anything, the publisher reads each
+   executable in the archive and requires exactly one Intel and one Apple
+   Silicon slice. It then replaces the two tested single-architecture archives
+   with the universal pair. A missing or failed check blocks the
    whole release. Public downloads use the release's `SHA256SUMS`.
    See [Mac verification](MACOS.md#download-approval-and-signing).
 
@@ -51,7 +63,8 @@ and Homebrew source builds do not use the Developer ID credentials.
 ## Run a pilot
 
 The separate [manual workflow](../.github/workflows/dnsp-apple.yml) produces
-one test TAR.GZ per run. A pilot does not create a DMG or publish a release.
+one single-architecture test TAR.GZ per run. A pilot does not join
+architectures, create a DMG or publish a release.
 Its artifacts cannot replace either of the tested release archives.
 
 1. In **Actions → DNSProxy macOS signing pilot**, select **Run workflow** on
@@ -122,6 +135,9 @@ downloaded as a backup.
 
 Run `bash tests/test_notarize_macos.sh` and `python3 tests/test_promote_notarized.py`
 without credentials. The fixtures simulate Apple tools, rejection, image
-tampering, Gatekeeper failures and unmount retries. They check signing
-order, acceptance receipts and hashes. Real signing, timestamping, notarization and
+tampering, Gatekeeper failures and unmount retries. They check the join of
+the two builds and its refusals, signing order, acceptance receipts, hashes
+and the two-slice check. On a Mac, `bash tests/test_merge_universal.sh` joins
+two small real programs with Apple's own `lipo` and `codesign`; the native CI
+jobs run it on both architectures. Real Developer ID signing, timestamping, notarization and
 Gatekeeper checks need a Mac. See [Apple's notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow).

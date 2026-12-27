@@ -2,11 +2,21 @@ name: DNSProxy modern - Homebrew formula
 
 "on":
   workflow_dispatch:
+    inputs:
+      pinned:
+        description: Also build the pinned published release
+        type: boolean
+        default: true
   workflow_call:
     inputs:
       ref:
         type: string
         required: false
+      pinned:
+        # The pinned build uses the published tag's sources. Only the recipe, the pin
+        # tools and these steps can change its result, so other changes skip it.
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -27,7 +37,9 @@ jobs:
   install:
     name: Build ${{ matrix.source }} (${{ matrix.arch }})
     needs: pin
-    runs-on: ${{ matrix.runner }}
+    # GitHub sometimes cannot supply an Apple Silicon runner for one image. Every
+    # even attempt of a re-run tries the other image instead of waiting on the same one.
+    runs-on: ${{ matrix.retry_runner && (endsWith(github.run_attempt, '2') || endsWith(github.run_attempt, '4') || endsWith(github.run_attempt, '6') || endsWith(github.run_attempt, '8') || endsWith(github.run_attempt, '0')) && matrix.retry_runner || matrix.runner }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -36,10 +48,11 @@ jobs:
         runner: [macos-15, macos-15-intel]
         # checkout: this commit's sources through the formula's recipe.
         # pinned: the formula exactly as users get it, from its pinned release tag.
-        source: [checkout, pinned]
+        source: ${{ fromJSON(inputs.pinned && '["checkout", "pinned"]' || '["checkout"]') }}
         include:
           - runner: macos-15
             arch: arm64
+            retry_runner: macos-26
           - runner: macos-15-intel
             arch: x86_64
     env:

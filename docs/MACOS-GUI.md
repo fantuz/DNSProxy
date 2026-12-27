@@ -2,13 +2,14 @@
 
 ## Open the native monitor
 
-Starting with 4.16.0, **DNSProxy.app** runs on Intel and Apple Silicon
-with macOS 15 or later. Both the DMG and TAR.GZ include the same SwiftUI
-monitor with Charts and a bundled resolver. All controls run without
-Homebrew, GTK or Python. Using the monitor requires no administrator
-privileges and leaves your Mac's DNS settings unchanged.
+Starting with 4.16.0, **DNSProxy.app** runs natively on Intel and Apple
+Silicon with macOS 15 or later, from one universal download. Both the DMG
+and TAR.GZ include the same SwiftUI monitor with Charts and a bundled
+resolver. All controls run without Homebrew, GTK or Python. Using the monitor
+requires no administrator privileges and leaves your Mac's DNS settings
+unchanged.
 
-[Choose the file for your Mac and verify its checksum](MACOS.md#download-and-start).
+[Download a format and verify its checksum](MACOS.md#download-and-start).
 Then install the app from one of the two formats.
 
 - **DMG** — Open the image, drag **DNSProxy.app** to **Applications**, eject
@@ -199,6 +200,8 @@ To build with Apple's developer tools, run `bash scripts/build-macos.sh`
 then `bash scripts/test-native-macos.sh`. CI on both architectures checks
 the extracted app's signature, system libraries and window ownership using
 a system-only PATH. Loopback fixtures exercise the bundled resolver, a port
-conflict, observer disconnect, recovery and shutdown. These tests leave the
-Mac's adapter DNS settings unchanged. Follow the [Mac verification guide](MACOS.md#download-approval-and-signing)
+conflict, observer disconnect, recovery and shutdown. They also cover saved
+settings in a private preferences suite, the HTTP/3 check against the bundled
+resolver, stop notices and automatic start. These tests leave the
+Mac's adapter DNS settings and your own preferences unchanged. Follow the [Mac verification guide](MACOS.md#download-approval-and-signing)
 for the official downloads.

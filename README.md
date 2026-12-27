@@ -80,10 +80,10 @@ by the interface. Monitoring an existing service is read-only. Linux packages,
 bundled Windows desktop installers and a native Mac app provide
 the platform-specific distribution formats.
 
-Release 4.16.0 contains 24 downloadable packages and source bundles plus
+Release 4.16.0 contains 22 downloadable packages and source bundles plus
 `SHA256SUMS`. These include Linux daemon/GUI packages, Windows portable ZIPs,
 resolver/service and bundled desktop setup EXEs, matching desktop-runtime source
-ZIPs, and native macOS disk images and archives with the SwiftUI monitor.
+ZIPs, and one universal macOS disk image and archive with the SwiftUI monitor.
 Each build records its source revision in
 addition to the version number. See the [latest release and downloads](https://github.com/fantuz/DNSProxy/releases/latest#downloads).
 
@@ -107,11 +107,13 @@ and Start Menu entries, with optional configurable Windows service registration.
 The Windows guide distinguishes resolver/service setup, bundled desktop setup,
 portable ZIPs and CI artifacts.
 
-On **macOS 15 or later**, choose the **Apple Silicon** or **Intel** download
-and [verify it against `SHA256SUMS`](docs/MACOS.md#download-and-start).
+On **macOS 15 or later**, one universal download runs natively on
+**Apple Silicon** and **Intel** Macs. [Verify it against `SHA256SUMS`](docs/MACOS.md#download-and-start).
 From [4.16.0](docs/releases/4.16.0.md), both formats include the same
 [native SwiftUI monitor](docs/MACOS-GUI.md). Filtering, failover, charts
-and diagnostics all work without Homebrew, GTK, Python or Rosetta.
+and diagnostics all work without Homebrew, GTK, Python or Rosetta. The app
+keeps your resolver settings between launches and can stay in the menu bar
+with the resolver running after its window closes.
 
 - **DMG** — Open the disk image, drag **DNSProxy.app** to **Applications**
   and eject the image. Open the app to start its bundled resolver on port
@@ -122,7 +124,7 @@ and diagnostics all work without Homebrew, GTK, Python or Rosetta.
 
 Starting with [4.15.1](docs/releases/4.15.1.md), the release app, resolver and
 service helper are signed with Developer ID and submitted together for Apple
-notarization. The app carries a stapled ticket. From 4.16.0 each DMG also
+notarization. The app carries a stapled ticket. From 4.16.0 the DMG also
 has its own signature and stapled ticket. See the [Mac guide](docs/MACOS.md#download-approval-and-signing)
 for verification, earlier releases and local builds.
 

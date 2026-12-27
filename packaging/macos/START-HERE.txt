@@ -1,8 +1,10 @@
 DNSProxy on macOS 15 or newer
 
-1. Choose the Intel or Apple Silicon archive for your Mac. For a GitHub release,
-   verify it against SHA256SUMS from that release. For a CI or signing pilot
-   archive, use its .sha256 file. See MACOS.md for release verification.
+1. A release archive is universal: the same file runs on Intel and Apple
+   Silicon Macs. A CI or signing pilot archive holds one architecture; choose
+   the one for your Mac. For a GitHub release, verify the archive against
+   SHA256SUMS from that release. For a CI or signing pilot archive, use its
+   .sha256 file. See MACOS.md for release verification.
    In the extracted folder, verify the contents with
    shasum -a 256 -c SHA256SUMS
 

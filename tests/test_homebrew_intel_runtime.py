@@ -187,10 +187,51 @@ class WorkflowTests(unittest.TestCase):
         self.assertRegex(matrix, r"macos-15-intel\n\s+arch: x86_64\n(?:\s+#.*\n)?\s+timeout_minutes: 45")
         self.assertRegex(matrix, r"macos-26\n\s+arch: arm64\n\s+timeout_minutes: 30")
 
+    # A re-run alternates between the two Apple Silicon images: odd attempts use the
+    # row's own image, even attempts the other one. Intel has a single image.
+    EVEN = ("(endsWith(github.run_attempt, '2') || endsWith(github.run_attempt, '4') || "
+            "endsWith(github.run_attempt, '6') || endsWith(github.run_attempt, '8') || "
+            "endsWith(github.run_attempt, '0'))")
+    RUNS_ON = "runs-on: ${{ matrix.retry_runner && " + EVEN + " && matrix.retry_runner || matrix.runner }}"
+
     def test_native_macos_retries_only_arm64_on_macos_15(self):
-        self.assertIn("runs-on: ${{ github.run_attempt == '2' && matrix.retry_runner || matrix.runner }}", MACOS)
+        self.assertEqual(1, MACOS.count(self.RUNS_ON))
         self.assertEqual(1, MACOS.count("retry_runner:"))
         self.assertRegex(MACOS, r"runner: macos-26\n\s+arch: arm64\n\s+timeout_minutes: 30\n\s+retry_runner: macos-15\n")
+
+    def test_homebrew_retries_only_arm64_on_the_other_image(self):
+        self.assertEqual(1, HOMEBREW.count(self.RUNS_ON))
+        self.assertEqual(1, HOMEBREW.count("retry_runner:"))
+        self.assertRegex(HOMEBREW, r"- runner: macos-15\n\s+arch: arm64\n\s+retry_runner: macos-26\n"
+                                   r"\s+- runner: macos-15-intel\n\s+arch: x86_64\n")
+
+    def test_even_attempts_are_exactly_the_even_numbers(self):
+        # The workflow expression has no modulo, so it reads the last digit.
+        digits = re.findall(r"endsWith\(github\.run_attempt, '(\d)'\)", self.EVEN)
+        for attempt in range(1, 131):
+            self.assertEqual(str(attempt)[-1] in digits, attempt % 2 == 0, attempt)
+
+    def test_pinned_homebrew_builds_run_only_when_they_can_change(self):
+        # The pinned legs compile the published tag. An app-only change skips both of them.
+        self.assertIn("""source: ${{ fromJSON(inputs.pinned && '["checkout", "pinned"]' || '["checkout"]') }}""", HOMEBREW)
+        self.assertEqual(2, len(re.findall(r"\n      pinned:\n(?:\s+#.*\n|\s+description: .*\n)*\s+type: boolean\n\s+default: true\n", HOMEBREW)))
+        self.assertIn("pinned: ${{ needs.plan.outputs.homebrew_pinned == 'true' }}", PLAN)
+        self.assertIn("homebrew_pinned: ${{ steps.pr.outputs.homebrew_pinned }}", PLAN)
+        line = re.search(r"check_paths homebrew_pinned (.*?)\n(?=\s+check_paths)", PLAN, re.DOTALL).group(1)
+        for path in ("Formula/", "scripts/homebrew-pin.py", "scripts/homebrew-intel-runtime.py",
+                     "tests/check_macos_window.swift", ".github/workflows/dnsp-modern-homebrew.yml"):
+            self.assertIn(path, line)
+        # Sources of the app itself never select the pinned legs, only the checkout ones.
+        for path in ("tools/native-macos/", "scripts/build-macos.sh", "VERSION", "packaging/macos/"):
+            self.assertNotIn(path, line)
+            self.assertIn(path, re.search(r"check_paths homebrew (.*?)\n(?=\s+#|\s+check_paths)", PLAN, re.DOTALL).group(1))
+
+    def test_native_jobs_join_real_slices_and_the_plan_watches_the_merge(self):
+        self.assertIn("run: bash tests/test_merge_universal.sh", MACOS)
+        line = re.search(r"check_paths macos (.*?)\n(?=\s+check_paths)", PLAN, re.DOTALL).group(1)
+        for path in ("scripts/merge-macos-universal.sh", "scripts/promote-notarized.py"):
+            self.assertIn(path, line)
+        self.assertLess(PLAN.index("run: bash scripts/merge-macos-universal.sh"), PLAN.index("run: bash scripts/apple-keychain.sh"))
 
     def test_homebrew_workflow_uses_the_pin_only_on_intel(self):
         intel = step(HOMEBREW, "Install the pinned Intel desktop runtime")

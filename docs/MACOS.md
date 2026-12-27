@@ -5,25 +5,30 @@ all controls, including advanced settings. Both download formats run without
 Homebrew, GTK or Python. To build on your own Mac instead of downloading,
 see [Install with Homebrew](#install-with-homebrew).
 
-DNSProxy uses the same C resolver on macOS, Linux and Windows. Native packages
-are built separately for **Intel (x86-64)** and **Apple Silicon (arm64)**, with
-**macOS 15 or newer** as the deployment target. Native CI uses macOS 15 for
-Intel. Apple Silicon uses macOS 26 by default and macOS 15 on the
-[first workflow retry](GITHUB-MAINTENANCE.md#apple-silicon-capacity-and-retry-policy).
+DNSProxy uses the same C resolver on macOS, Linux and Windows. From 4.16.0
+one **universal** download runs natively on **Intel (x86-64)** and
+**Apple Silicon (arm64)** Macs, with **macOS 15 or newer** as the deployment
+target. Each architecture is still built and tested on its own native runner;
+the release then [joins the two tested builds](#how-the-universal-download-is-made).
+Native CI uses macOS 15 for Intel. Apple Silicon uses macOS 26 by default and
+macOS 15 on [every even workflow attempt](GITHUB-MAINTENANCE.md#apple-silicon-capacity-and-retry-policy).
 Both Apple Silicon images run the same native checks. CI covers a subset of
 supported macOS versions and Apple chips.
 
 ## Download and start
 
 Open the [latest release's download table](https://github.com/fantuz/DNSProxy/releases/latest#downloads)
-and choose your Mac's architecture. **About This Mac** shows either an Intel
-processor or an Apple chip. Use `x86_64` for Intel or `arm64` for Apple Silicon.
-Download `SHA256SUMS` from the same release as the file you choose.
+and choose a format. From 4.16.0 the same file serves Intel and Apple Silicon
+Macs, so there is no architecture to pick. Download `SHA256SUMS` from the same
+release as the file you choose.
 
 | Mac | Disk image for 4.16.0 | Full archive for 4.16.0 |
 | --- | --- | --- |
-| Apple Silicon | `dnsp-modern-4.16.0-macos-arm64.dmg` | `dnsp-modern-4.16.0-macos-arm64.tar.gz` |
-| Intel | `dnsp-modern-4.16.0-macos-x86_64.dmg` | `dnsp-modern-4.16.0-macos-x86_64.tar.gz` |
+| Apple Silicon and Intel | `dnsp-modern-4.16.0-macos-universal.dmg` | `dnsp-modern-4.16.0-macos-universal.tar.gz` |
+
+Releases up to 4.15.1 have one archive for each architecture instead:
+`-macos-arm64.tar.gz` for an Apple chip and `-macos-x86_64.tar.gz` for an
+Intel processor, as **About This Mac** shows.
 
 - **DMG** — Choose the disk image to install **DNSProxy.app**. It contains
   the app with its bundled resolver, the license and an Applications shortcut.
@@ -34,7 +39,7 @@ In Terminal, open the download directory. Replace the example filename with
 the exact filename you downloaded, including the version and extension.
 
 ```sh
-archive='dnsp-modern-4.16.0-macos-arm64.dmg'
+archive='dnsp-modern-4.16.0-macos-universal.dmg'
 expected=$(awk -v f="$archive" '$2 == f {print $1}' SHA256SUMS)
 actual=$(shasum -a 256 "$archive") && [ "${actual%% *}" = "$expected" ] && echo "Archive verified"
 ```
@@ -87,8 +92,31 @@ TLS and HTTP capabilities depend on the installed macOS libcurl;
 `./dnsp-modern --version` reports them. HTTP/2 is
 tested on both architectures. HTTP/3 is not guaranteed by these packages.
 `BUILD-INFO.txt` records the source commit, architecture and build environment.
-It also records the compiler profile and flags. Each executable contains only
-its advertised native architecture; the build rejects Rosetta-translated shells.
+It also records the compiler profile and flags. In a release download each
+executable holds both architectures and macOS runs the one for your Mac. A
+local or CI build holds only its own architecture; the build rejects
+Rosetta-translated shells.
+
+### How the universal download is made
+
+No machine cross-compiles the release. An Intel runner and an Apple Silicon
+runner each build and test their own package. The protected signing job then
+joins the two tested packages with Apple's `lipo` before it loads any
+credentials, and checks that:
+
+- both packages come from the release commit and match their own checksums;
+- every file other than the executables is the same in both;
+- each slice extracted from a joined executable is byte-for-byte the binary
+  its native runner tested.
+
+Only then are the joined app, resolver and service helper signed with the
+Developer ID and sent to Apple, once for the archive and once for the disk
+image. `BUILD-INFO.txt` in the download says `Architecture: universal` and
+repeats each native build's own record under an `[x86_64]` or `[arm64]`
+prefix. To see the slices yourself, run `lipo -archs` on
+`DNSProxy.app/Contents/MacOS/DNSProxy`: it prints `x86_64 arm64`.
+The [Homebrew formula](#install-with-homebrew) builds from source and stays
+single-architecture.
 
 ## Install with Homebrew
 
@@ -148,7 +176,7 @@ Match what you see. Each row assumes you verified the archive as described above
 | Apple cannot verify **DNSProxy**, **dnsp-modern** or **dnsp-macos** in a 4.15.1 or later release | macOS could not establish trust in the signed item | Check the [signatures and ticket](#download-approval-and-signing) and try a fresh official download. Stop if verification fails. If it succeeds but the alert persists, report the exact message |
 | A warning about an older ad-hoc build or a separate `.command` launcher | macOS checks each downloaded item individually | For a verified item you trust, follow the [per-item approval steps](#download-and-start) |
 | **DNSProxy is damaged and can't be opened** | An incomplete or altered download, or a copy macOS refuses to run | Download again, verify the checksum, then run `codesign --verify --deep --strict --verbose=2 /Applications/DNSProxy.app`. If the check fails, discard the copy. If it passes, the files match their signature and the refusal comes from Gatekeeper policy: report it with the details below |
-| **You can't use this version of the application with this version of macOS**, or the Mac is not supported | macOS older than 15, or the archive for the other processor | Check **About This Mac** and use the matching archive. The packages require macOS 15 or newer |
+| **You can't use this version of the application with this version of macOS**, or the Mac is not supported | macOS older than 15, or, for 4.15.1 and earlier, the archive for the other processor | The packages require macOS 15 or newer. From 4.16.0 the one download fits both processors. For an earlier release check **About This Mac** and use the matching archive |
 | A launcher asks for GTK or Python | You may have opened an older copy | Check the app version. Install the 4.16.0 or later DMG or extract its TAR.GZ into a fresh folder and open that copy directly |
 | The native monitor quits on launch | Startup failed before the window opened | Confirm the release, architecture and signature. Run `/Applications/DNSProxy.app/Contents/MacOS/DNSProxy` in Terminal without arguments and report the error after removing private details |
 
@@ -272,8 +300,9 @@ resolver, so it can be moved to `~/Applications` on its own. From 4.16.0,
 the entire Finder window uses SwiftUI and Charts, including advanced controls.
 [Desktop setup](MACOS-GUI.md)
 
-From release 4.15.1, the Intel and Apple Silicon TAR.GZ archives each include
-three Developer ID signed components. Apple checks **DNSProxy.app**, the
+From release 4.15.1, each TAR.GZ archive includes three Developer ID signed
+components: the Intel and the Apple Silicon archive up to 4.15.1, and the
+universal archive from 4.16.0. Apple checks **DNSProxy.app**, the
 standalone **dnsp-modern** resolver and the **dnsp-macos** service helper
 together. Only the app has a stapled ticket for offline verification.
 The standalone executables may need network access for macOS to check
@@ -282,7 +311,7 @@ their notarization status.
 After [verifying the download](#download-and-start), use the checks for
 your package. The `stapler` command requires Xcode.
 
-**Disk image.** From 4.16.0, each DMG has a separate Developer ID signature
+**Disk image.** From 4.16.0, the DMG has its own Developer ID signature
 and stapled ticket. With `archive` set to the downloaded DMG filename, run
 
 ```sh
@@ -320,7 +349,9 @@ signed test packages with or without notarization. Check `BUILD-INFO.txt`
 for the signing status when available.
 
 **Interactive acceptance test.** On a clean Mac of each architecture,
-download both candidates in Safari and verify their checksums. Test each
+download the disk image and the archive in Safari and verify their checksums.
+The files are the same for both Macs; the test shows that each processor runs
+its own slice. Test each
 format separately without installing Homebrew, GTK or Python. For the DMG,
 copy the app and eject the volume. For the TAR.GZ, extract the archive in
 Finder. In each copy, start and stop the bundled resolver, then quit and
@@ -353,6 +384,11 @@ all eight measured times, executable sizes, compiler identity and flags in
 `macos-build-arm64.json`. The native workflow can also run this comparison
 on manual request. Routine release jobs build the release profile once.
 Protocol and GUI acceptance checks use the resulting release archive.
+
+On each native runner CI also joins two small real programs, one for each
+architecture, with `scripts/merge-macos-universal.sh`. It checks both slices,
+the signatures and that the joined file runs, and it requires a mismatched
+package to be refused (`bash tests/test_merge_universal.sh`).
 
 CI extracts and tests the exact archive on each native architecture. It checks
 system-only dynamic dependencies, IPv4/IPv6 UDP/TCP, wildcard reply addresses,

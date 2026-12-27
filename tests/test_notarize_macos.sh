@@ -5,7 +5,8 @@ cd "$(dirname "$0")/.."
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 mkdir "$root/bin" "$root/scripts"
-cp scripts/notarize-macos.sh scripts/apple-keychain.sh scripts/stage-apple-release.sh "$root/scripts/"
+cp scripts/notarize-macos.sh scripts/apple-keychain.sh scripts/stage-apple-release.sh \
+    scripts/merge-macos-universal.sh "$root/scripts/"
 cd "$root"
 export APPLE_KEYCHAIN="$PWD/mock keychain" APPLE_TEAM_ID=FAKETEAM01
 export APPLE_SIGN_ID=AAAA0000BBBB1111CCCC2222DDDD3333EEEE4444
@@ -24,11 +25,41 @@ name=${0##*/}
 case $name in
     uname) if [[ $1 == -s ]]; then echo Darwin; else echo "$ARCH"; fi ;;
     git) echo TESTHEAD ;;
-    lipo) echo "$ARCH" ;;
+    lipo)
+        # A stand-in universal file: a header line with both sizes, then the
+        # two thin files unchanged, Intel first. -thin returns one of them.
+        case $1 in
+            -archs)
+                read -r kind arch _ < "$2" || true
+                if [[ $kind == FAT ]]; then echo 'x86_64 arm64'
+                elif [[ $kind == thin ]]; then echo "$arch"
+                elif [[ $ARCH == universal ]]; then echo 'x86_64 arm64'
+                else echo "$ARCH"; fi ;;
+            -create)
+                [[ $4 == -output ]]
+                { printf 'FAT %s %s\n' "$(wc -c < "$2")" "$(wc -c < "$3")"; cat "$2" "$3"; } > "$5" ;;
+            -thin)
+                [[ $4 == -output ]]
+                read -r _ first second < "$3"
+                if [[ $2 == x86_64 ]]; then tail -n +2 "$3" | head -c "$first" > "$5"
+                else tail -n +2 "$3" | tail -c "$second" > "$5"; fi
+                if [[ ${FAULT:-} == slice ]]; then echo changed >> "$5"; fi ;;
+            *) exit 2 ;;
+        esac ;;
     codesign)
         path=${!#}
         case $1 in
             --force)
+                if [[ $3 == - ]]; then
+                    # The merge's ad-hoc signature. It needs no identity or keychain.
+                    [[ $* != *--keychain* && $* != *"$APPLE_SIGN_ID"* ]]
+                    if [[ -d $path ]]; then
+                        cmp "$path/../dnsp-modern" "$path/Contents/Helpers/dnsp-modern"
+                        path="$path/Contents/MacOS/DNSProxy"
+                    fi
+                    echo adhoc >> "$path"
+                    exit 0
+                fi
                 if [[ $path == *.dmg ]]; then
                     [[ $* == *"--sign $APPLE_SIGN_ID --keychain $APPLE_KEYCHAIN --timestamp"* ]]
                 else
@@ -46,10 +77,14 @@ case $name in
                 if [[ $path != *.dmg ]]; then echo 'CodeDirectory flags=0x10000(runtime)'; fi
                 if [[ $FAULT != timestamp ]]; then echo 'Timestamp=Jan 1, 2026'; fi ;;
             --verify)
-                [[ $* == *--deep* || $* == *"certificate leaf = H\"$APPLE_SIGN_ID\""* ]]
                 if [[ $path == *.dmg && $FAULT == image-signature ]]; then echo bad-signature; exit 1; fi
                 if [[ -d $path ]]; then path="$path/Contents/MacOS/DNSProxy"; fi
-                grep -q signed "$path" ;;
+                if [[ $* == *"certificate leaf = H\"$APPLE_SIGN_ID\""* ]]; then
+                    grep -q signed "$path"
+                else
+                    [[ $* == *--strict* ]]
+                    grep -q -e signed -e adhoc "$path"
+                fi ;;
             *) exit 2 ;;
         esac ;;
     ditto)
@@ -114,6 +149,11 @@ case $name in
             *) exit 2 ;;
         esac ;;
     plutil)
+        if [[ $1 == -convert ]]; then
+            [[ $2 == xml1 && $3 == -o ]]
+            cp "$5" "$4"
+            exit 0
+        fi
         [[ $1 == -extract && -s $6 ]]
         case "$2" in
             id)
@@ -163,7 +203,9 @@ trial() {
         rejection) export RESULT=Invalid ;;
         tamper) echo change >> "$stage/dnsp-modern" ;;
     esac
-    if (umask 077; bash scripts/notarize-macos.sh "$stage") > output 2>&1; then
+    local target=()
+    if [[ $ARCH == universal ]]; then target=(universal); fi
+    if (umask 077; bash scripts/notarize-macos.sh "$stage" ${target[@]+"${target[@]}"}) > output 2>&1; then
         [[ $FAULT == ok || $FAULT == image-busy ]] || { echo "unexpected success for $FAULT"; exit 1; }
         (cd signed && shasum -a 256 -c "$archive.sha256")
         [[ $(head -n3 "$LOG") == $'sign dnsp-modern\nsign dnsp-macos\nsign DNSProxy.app' ]]
@@ -228,10 +270,16 @@ for test in team rejection timestamp tamper ok; do
     (trial arm64 notarize "$test")
 done
 (trial x86_64 sign ok)
-for test in legacy image-signature image-rejected image-id image-ticket image-gate image-link image-tamper image-mode app-gate ok; do
-    (trial arm64 notarize "$test" release)
+for test in legacy image-signature image-rejected image-id image-ticket image-gate image-link image-tamper image-mode app-gate image-busy ok; do
+    (trial universal notarize "$test" release)
 done
-(trial x86_64 notarize image-busy release)
+# A release never signs a thin package: it would publish one download per architecture again.
+for arch in x86_64 arm64; do
+    if (export ARCH=$arch DNSP_APPLE_MODE=notarize FAULT=ok DNSP_APPLE_RELEASE=TESTHEAD
+        bash scripts/notarize-macos.sh 'Mac payload' "$arch") > output 2>&1; then exit 1; fi
+    grep -q 'a release signs the universal package' output
+done
+echo 'PASS a release refuses a thin package'
 
 # Stage the same two layouts as the native jobs without any real executables.
 mkdir native
@@ -239,6 +287,14 @@ for arch in x86_64 arm64; do
     archive="dnsp-modern-1.2.3-macos-$arch.tar.gz"
     sed -e "s/^Architecture: .*/Architecture: $arch/" 'Mac payload/BUILD-INFO.txt' > info
     mv info 'Mac payload/BUILD-INFO.txt'
+    echo "Built on a $arch runner" >> 'Mac payload/BUILD-INFO.txt'
+    # One thin stand-in executable for each architecture, as each native job builds.
+    for item in dnsp-modern dnsp-macos DNSProxy.app/Contents/MacOS/DNSProxy; do
+        echo "thin $arch ${item##*/}" > "Mac payload/$item"
+    done
+    cp 'Mac payload/dnsp-modern' 'Mac payload/DNSProxy.app/Contents/Helpers/dnsp-modern'
+    mkdir -p 'Mac payload/DNSProxy.app/Contents/_CodeSignature'
+    echo "seal $arch" > 'Mac payload/DNSProxy.app/Contents/_CodeSignature/CodeResources'
     (cd 'Mac payload' && find . -type f ! -name SHA256SUMS -exec shasum -a 256 {} + | LC_ALL=C sort -k2 > SHA256SUMS)
     tar -czf "native/$archive" -C 'Mac payload' .
     (cd native && shasum -a 256 "$archive" > "$archive.sha256")
@@ -250,6 +306,78 @@ for arch in x86_64 arm64; do
     grep -Fxq "Architecture: $arch" "dist/macos-$arch/BUILD-INFO.txt"
 done
 echo 'PASS both tested archives staged for signing'
+
+# Join the two staged builds. No credentials, keychain or signing identity are involved.
+merge() { bash scripts/merge-macos-universal.sh "$@"; }
+refuse() {
+    local message=$1
+    shift
+    if merge "$@" > output 2>&1; then echo "unexpected merge: $message"; exit 1; fi
+    grep -q "$message" output || { cat output; exit 1; }
+    [[ ! -e dist/rejected ]] || rm -rf dist/rejected
+}
+resum() { (cd "$1" && find . -type f ! -name SHA256SUMS -exec shasum -a 256 {} + | LC_ALL=C sort -k2 > SHA256SUMS); }
+variant() {
+    rm -rf dist/variant
+    cp -R dist/macos-arm64 dist/variant
+}
+variant; echo extra > dist/variant/MACOS.md; resum dist/variant
+refuse 'differ in MACOS.md' dist/macos-x86_64 dist/variant dist/rejected
+variant; echo extra > dist/variant/unexpected.txt; resum dist/variant
+refuse 'contain different files' dist/macos-x86_64 dist/variant dist/rejected
+variant; echo changed >> dist/variant/dnsp-macos
+refuse 'does not match its checksums' dist/macos-x86_64 dist/variant dist/rejected
+variant; sed -e 's/^Source commit: .*/Source commit: OTHER/' dist/variant/BUILD-INFO.txt > info
+mv info dist/variant/BUILD-INFO.txt; resum dist/variant
+refuse 'wrong arm64 build (Source commit: TESTHEAD)' dist/macos-x86_64 dist/variant dist/rejected
+variant; echo different > dist/variant/DNSProxy.app/Contents/Helpers/dnsp-modern; resum dist/variant
+refuse 'embedded arm64 resolver differs' dist/macos-x86_64 dist/variant dist/rejected
+variant; ln -s MACOS.md dist/variant/alias
+refuse 'unexpected link' dist/macos-x86_64 dist/variant dist/rejected
+rm -rf dist/variant
+refuse 'wrong x86_64 build (Architecture: x86_64)' dist/macos-arm64 dist/macos-x86_64 dist/rejected
+refuse 'wrong x86_64 build (Architecture: x86_64)' dist/macos-arm64 dist/macos-arm64 dist/rejected
+(export FAULT=slice; refuse 'slice of dnsp-modern differs from the tested binary' dist/macos-x86_64 dist/macos-arm64 dist/rejected)
+merge dist/macos-x86_64 dist/macos-arm64 dist/macos-universal 2> output
+refuse 'output directory already exists' dist/macos-x86_64 dist/macos-arm64 dist/macos-universal
+joined=dist/macos-universal
+(cd "$joined" && shasum -a 256 -c SHA256SUMS > /dev/null)
+for arch in x86_64 arm64; do
+    # The tested inputs are left exactly as staged.
+    (cd "dist/macos-$arch" && shasum -a 256 -c SHA256SUMS > /dev/null)
+    grep -Fxq "[$arch] Architecture: $arch" "$joined/BUILD-INFO.txt"
+    grep -Fxq "[$arch] Built on a $arch runner" "$joined/BUILD-INFO.txt"
+    # The merge itself compares each slice with its staged file before signing.
+    for item in dnsp-modern dnsp-macos DNSProxy.app/Contents/MacOS/DNSProxy; do
+        grep -Fxq "thin $arch ${item##*/}" "$joined/$item"
+    done
+done
+[[ $(lipo -archs "$joined/dnsp-modern") == 'x86_64 arm64' ]]
+cmp "$joined/dnsp-modern" "$joined/DNSProxy.app/Contents/Helpers/dnsp-modern"
+grep -Fxq 'Architecture: universal' "$joined/BUILD-INFO.txt"
+grep -Fxq 'Slices: x86_64 arm64' "$joined/BUILD-INFO.txt"
+# One field of each kind for the package: a per-build line never doubles it.
+for field in 'DNSProxy ' 'Source commit: ' 'Architecture: ' 'Signing: ' 'Compilation profile: ' 'Finder monitor: '; do
+    [[ $(grep -c "^$field" "$joined/BUILD-INFO.txt") == 1 ]]
+done
+[[ ! -e $joined/DNSProxy.app/Contents/_CodeSignature/CodeResources ]]
+echo 'PASS two tested builds joined into one universal package; mismatched inputs refused'
+
+# The joined package goes through the same release signing as any staged build.
+(export ARCH=universal DNSP_APPLE_MODE=notarize FAULT=ok DNSP_APPLE_RELEASE=TESTHEAD
+ : > "$LOG"
+ (umask 077; bash scripts/notarize-macos.sh "$joined" universal) > output 2>&1 || { cat output; exit 1; }
+ name=dnsp-modern-1.2.3-macos-universal
+ (cd signed && shasum -a 256 -c "$name.tar.gz.sha256" "$name.dmg.sha256" > /dev/null)
+ grep -q '"arch":"universal"' signed/notarization-universal.json
+ grep -q '"arch":"universal"' signed/notarization-universal-dmg.json
+ tar -xOzf "signed/$name.tar.gz" ./BUILD-INFO.txt > info
+ grep -Fxq 'Architecture: universal' info
+ [[ $(grep -c '^Signing: ' info) == 1 ]] && grep -q '^Signing: Developer ID Application signed' info
+ grep -Fxq '[arm64] Architecture: arm64' info
+ [[ $(grep -c 'notarytool submit' "$LOG") == 2 ]]
+ rm -f info)
+echo 'PASS the universal package is signed and submitted once, with one image'
 
 # Exercise the keychain wrapper without a real keychain, keys or network.
 cat > mock-keychain <<'SH'
@@ -263,11 +391,7 @@ case ${0##*/} in
     security)
         case $1 in
             set-keychain-settings)
-                if [[ -n ${DNSP_APPLE_RELEASE:-} ]]; then
-                    [[ $2 == -lut && $3 == 8100 ]]
-                else
-                    [[ $2 == -lut && $3 == 5400 ]]
-                fi ;;
+                [[ $2 == -lut && $3 == 5400 ]] ;;
             find-identity) echo "  1) $LISTED_ID \"$LISTED_KIND: Fixture\"" ;;
             delete-keychain) echo cleanup >> "$LOG" ;;
         esac ;;
@@ -312,5 +436,5 @@ if GITHUB_EVENT_NAME=pull_request bash scripts/apple-keychain.sh 2>output; then 
 if DNSP_APPLE_MODE=sign bash scripts/apple-keychain.sh; then exit 1; fi
 [[ ! -s $LOG ]]
 bash scripts/apple-keychain.sh
-[[ $(cat "$LOG") == $'notarytool store-credentials\npassed dist/macos-x86_64\npassed dist/macos-arm64\ncleanup' ]]
-echo 'PASS protected release requires notarization, Intel first, then Apple Silicon'
+[[ $(cat "$LOG") == $'notarytool store-credentials\npassed dist/macos-universal\ncleanup' ]]
+echo 'PASS protected release requires notarization and signs only the universal package'
