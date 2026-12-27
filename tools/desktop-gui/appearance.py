@@ -12,8 +12,10 @@ from string import Template
 import sys
 import tempfile
 
+from i18n import N_
+
 MODES = ("system", "light", "dark")
-LABELS = {"system": "System", "light": "Light", "dark": "Dark"}
+LABELS = {"system": N_("System"), "light": N_("Light"), "dark": N_("Dark")}
 DEFAULT_MODE = "dark"
 FILE_NAME = "gui.json"
 MAX_FILE_BYTES = 4096

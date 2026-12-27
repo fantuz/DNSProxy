@@ -8,6 +8,7 @@ name: DNSProxy macOS signing pilot
       - scripts/stage-apple-release.sh
       - scripts/apple-keychain.sh
       - scripts/notarize-macos.sh
+      - scripts/merge-macos-universal.sh
       - tests/test_notarize_macos.sh
   workflow_dispatch:
     inputs:
@@ -38,6 +39,7 @@ jobs:
           bash -n scripts/apple-keychain.sh
           bash -n scripts/stage-apple-release.sh
           bash -n scripts/notarize-macos.sh
+          bash -n scripts/merge-macos-universal.sh
           bash tests/test_notarize_macos.sh
 
   candidate:

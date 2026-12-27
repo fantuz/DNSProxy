@@ -105,6 +105,63 @@ class ReleaseNoteTests(unittest.TestCase):
         release = {"tag_name": tag, "assets": [{"name": name} for name in names], "body": guide}
         self.assertEqual(self.module.refresh(release, self.project), guide)
 
+    def test_native_monitor_downloads_and_historical_gtk_instructions(self):
+        block, names = self.module.downloads("4.16.0", self.project)
+        self.assertIn("native monitor without Homebrew", block)
+        self.assertNotIn("brew install", block)
+        self.assertIn("advanced controls", block)
+        guide = self.module.render("4.16.0", self.project, names, "v4.15.1-modern")
+        self.assertIn("/compare/v4.15.1-modern...v4.16.0-modern", guide)
+        self.assertIn("/blob/v4.16.0-modern/docs/MACOS-GUI.md", guide)
+        self.assertEqual(guide.count("/releases/download/"), len(names))
+        release = {"tag_name": "v4.16.0-modern", "assets": [{"name": n} for n in names],
+                   "body": guide}
+        self.assertEqual(self.module.refresh(release, self.project), guide)
+        # Earlier releases keep one archive for each architecture and no image.
+        thin, thin_names = self.module.downloads("4.16.0", self.project, universal=False)
+        self.assertNotIn(".dmg", thin)
+        self.assertNotIn("-macos-universal", thin)
+        self.assertIn("native monitor without Homebrew", thin)
+        self.assertLessEqual({f"dnsp-modern-4.16.0-macos-{arch}.tar.gz" for arch in ("arm64", "x86_64")}, thin_names)
+        historical = self.module.downloads("4.15.1", self.project)[0]
+        self.assertNotIn(".dmg", historical)
+        self.assertNotIn("-macos-universal", historical)
+
+    def test_universal_mac_release_needs_its_archive_and_image_and_leaves_history_intact(self):
+        version = "4.16.0"
+        tag = f"v{version}-modern"
+        block, names = self.module.downloads(version, self.project)
+        # 22 packages and SHA256SUMS: one Mac archive and one image replace four files.
+        self.assertEqual(len(names), 23)
+        self.assertIn("| macOS 15 or later | Apple Silicon and Intel |", block)
+        self.assertIn("runs natively on Apple Silicon and Intel Macs", block)
+        self.assertNotIn("brew install", block)
+        self.assertIn("drag **DNSProxy.app**", block)
+        self.assertIn("Start-DNSProxy.command", block)
+        self.assertIn(self.module.END, block[:9_997])
+        for ext in ("dmg", "tar.gz"):
+            self.assertEqual(block.count(f"/download/{tag}/dnsp-modern-{version}-macos-universal.{ext})"), 1)
+        for arch in ("arm64", "x86_64"):
+            self.assertNotIn(f"-macos-{arch}.", block)
+        guide = self.module.render(version, self.project, names)
+        release = {"tag_name": tag, "assets": [{"name": name} for name in names], "body": guide}
+        self.assertEqual(self.module.refresh(release, self.project), guide)
+        for missing in ("universal.dmg", "universal.tar.gz"):
+            incomplete = {name for name in names if not name.endswith(missing)}
+            with self.subTest(missing=missing), self.assertRaises(ValueError):
+                self.module.render(version, self.project, incomplete)
+            partial = [item for item in release["assets"] if not item["name"].endswith(missing)]
+            with self.subTest(partial=missing), self.assertRaisesRegex(ValueError, "missing downloads"):
+                self.module.refresh(dict(release, assets=partial), self.project)
+        # A thin archive beside the universal pair was never published and is not linked.
+        stray = release["assets"] + [{"name": f"dnsp-modern-{version}-macos-arm64.tar.gz"}]
+        with self.assertRaisesRegex(ValueError, "Unlinked release assets"):
+            self.module.refresh(dict(release, assets=stray), self.project)
+        historical = self.module.refresh(dict(self.release, body=self.notes), self.project)
+        self.assertNotIn(".dmg", historical)
+        self.assertNotIn("-macos-universal", historical)
+        self.assertEqual(historical, self.notes)
+
     def note_fixture(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -251,8 +308,8 @@ class ReleaseTests(unittest.TestCase):
             (directory / f"dnsp-modern-0.3.8-windows-{arch}-setup.exe").write_text("Windows installer")
             (directory / f"dnsp-modern-0.3.8-windows-{arch}-gui-setup.exe").write_text("Windows GUI installer")
             (directory / f"dnsp-modern-0.3.8-windows-{arch}-gui-sources.zip").write_text("Windows GUI sources")
-        for arch in ("x86_64", "arm64"):
-            (directory / f"dnsp-modern-0.3.8-macos-{arch}.tar.gz").write_text(arch)
+        (directory / "dnsp-modern-0.3.8-macos-universal.tar.gz").write_text("universal")
+        (directory / "dnsp-modern-0.3.8-macos-universal.dmg").write_text("universal image")
         return directory
 
     def test_prepare_plan_and_publish_retry(self):
@@ -340,6 +397,9 @@ esac
             self.assertEqual(arguments.count(package), 2)
         checksums = (assets / "SHA256SUMS").read_text().splitlines()
         self.assertEqual(len(checksums), 22)
+        for line in checksums:
+            digest, name = line.split("  ", 1)
+            self.assertEqual(digest, hashlib.sha256((assets / name).read_bytes()).hexdigest())
         self.assertEqual(sorted(line.split("  ", 1)[1] for line in checksums), expected_packages)
         self.script("publish-modern.sh", assets, FAIL_PUBLICATION="true", **publish)
         self.assertEqual(create_args.read_text(), attempts)
@@ -416,8 +476,10 @@ esac
         self.assertIn("https://github.com/example/project/releases/download/v0.3.8-modern/", result.stdout)
         self.assertIn("dnsp-modern_0.3.8%2Bdebian13_arm64.deb", result.stdout)
         self.assertIn("/blob/v0.3.8-modern/docs/WINDOWS.md", result.stdout)
-        self.assertIn("dnsp-modern-0.3.8-macos-arm64.tar.gz", result.stdout)
-        self.assertIn("dnsp-modern-0.3.8-macos-x86_64.tar.gz", result.stdout)
+        self.assertIn("dnsp-modern-0.3.8-macos-universal.tar.gz", result.stdout)
+        self.assertIn("dnsp-modern-0.3.8-macos-universal.dmg", result.stdout)
+        self.assertNotIn("-macos-arm64", result.stdout)
+        self.assertNotIn("-macos-x86_64", result.stdout)
         self.assertIn("dnsp-modern-0.3.8-windows-arm64-poc.zip", result.stdout)
         release["body"] = result.stdout
         again = render()
@@ -511,6 +573,7 @@ esac
         for case in ("missing-windows", "empty-windows", "wrong-version", "missing-windows-arm64",
                      "empty-windows-arm64", "wrong-windows-arm64-version", "extra-zip", "missing-linux",
                      "missing-macos", "empty-macos", "extra-macos", "missing-gui-deb", "empty-gui-rpm",
+                     "missing-dmg", "empty-dmg", "extra-dmg",
                      "missing-installer", "empty-arm64-installer", "extra-installer", "missing-gui-setup", "empty-gui-sources"):
             with self.subTest(case=case):
                 assets = self.packages(self.root / case)
@@ -533,9 +596,15 @@ esac
                 elif case == "missing-linux":
                     (assets / "dnsp-modern_0.3.8+debian13_arm64.deb").unlink()
                 elif case == "missing-macos":
-                    (assets / "dnsp-modern-0.3.8-macos-x86_64.tar.gz").unlink()
+                    (assets / "dnsp-modern-0.3.8-macos-universal.tar.gz").unlink()
                 elif case == "empty-macos":
-                    (assets / "dnsp-modern-0.3.8-macos-arm64.tar.gz").write_bytes(b"")
+                    (assets / "dnsp-modern-0.3.8-macos-universal.tar.gz").write_bytes(b"")
+                elif case == "missing-dmg":
+                    (assets / "dnsp-modern-0.3.8-macos-universal.dmg").unlink()
+                elif case == "empty-dmg":
+                    (assets / "dnsp-modern-0.3.8-macos-universal.dmg").write_bytes(b"")
+                elif case == "extra-dmg":
+                    (assets / "stale.dmg").write_text("old build")
                 elif case == "missing-gui-deb":
                     (assets / "dnsp-modern-gui_0.3.8+debian13_all.deb").unlink()
                 elif case == "empty-gui-rpm":

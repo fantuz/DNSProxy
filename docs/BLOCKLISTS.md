@@ -163,8 +163,11 @@ or default query logs.
 
 ## Downloading updates separately
 
-Linux packages install `dnsp-update-blocklist`; macOS/Windows archives include
-`update-blocklist.py`. The helper requires Python 3; the resolver and native
+Linux packages install `dnsp-update-blocklist`. Windows archives and macOS archives before 4.16.0 include
+`update-blocklist.py`. From 4.16.0, Mac users can find this optional utility
+in [the source tree](../scripts/update-blocklist.py). Local policy loading,
+validation and automatic reloading in the app use the bundled resolver.
+The separate feed downloader requires Python 3. The resolver and native
 service do not acquire a Python dependency on desktop platforms. Select feeds
 you trust and check their licensing; no third-party list is bundled or enabled.
 

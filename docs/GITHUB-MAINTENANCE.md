@@ -50,11 +50,15 @@ demand. `python3 scripts/homebrew-pin.py check` reports a pinned tag that has mo
 
 Keep native Apple Silicon required on paths that select it. The macOS package
 workflow normally builds and tests the archive on `macos-26` arm64 and
-`macos-15-intel`. On workflow attempt 2, the arm64 job uses `macos-15`
-with the same build, signing checks and tests. Attempt 3 and later return
-to `macos-26`. Intel stays on `macos-15-intel` throughout.
-The Homebrew PR check runs the checkout and pinned formula on both architectures
-on macOS 15. An Intel result does not replace any of those Apple Silicon checks.
+`macos-15-intel`. On every even workflow attempt (2, 4, 6 and so on), the
+arm64 job uses `macos-15` with the same build, signing checks and tests. Odd
+attempts use `macos-26`. Intel stays on `macos-15-intel` throughout.
+The Homebrew PR check builds the checkout formula on both architectures on
+macOS 15. Its arm64 jobs alternate the same way, with `macos-26` on even
+attempts. It also builds the pinned published formula on both architectures,
+but only when the recipe, the pin tools or the Homebrew workflow change:
+those two jobs compile the published tag, so a change to the app alone cannot
+alter them. An Intel result does not replace any of the Apple Silicon checks.
 The Homebrew checks are separate from the release gate; the native macOS archive
 checks are required for publication.
 [Native package workflow](../.github/workflows/dnsp-modern-macos.yml) ·
@@ -73,9 +77,9 @@ passed both arm64 Homebrew formula checks.
 1. Confirm the same workflow run still targets the intended PR head or
    release revision. Use **Re-run job** for the unavailable leg; GitHub also
    reruns dependent checks. This avoids rebuilding successful, unrelated jobs.
-   GitHub counts attempts for the whole workflow. Include the unavailable
-   arm64 job in the first retry to use the alternate runner. A retry of
-   another job alone also advances the attempt number.
+   GitHub counts attempts for the whole workflow, and a retry of another
+   job alone also advances the number. Each retry of an unavailable arm64 job
+   therefore lands on the other image than the attempt before it.
    An older PR run cannot qualify a newer PR head.
 2. If the hosted pool cannot start the job on retry, leave the PR or release
    pending and decide when to retry again. Do not drop the arm64 package,

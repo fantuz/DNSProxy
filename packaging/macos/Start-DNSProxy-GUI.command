@@ -1,5 +1,5 @@
 #!/bin/sh
-# Optional Homebrew GUI. The native resolver itself needs no Homebrew runtime.
+# Use the native app next to this launcher. No shell evaluation of arguments.
 set -eu
-root=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
-exec "$root/gui/dnsp-gui-macos" --binary "$root/dnsp-modern" "$@"
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+exec "$root/DNSProxy.app/Contents/MacOS/DNSProxy" "$@"

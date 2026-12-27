@@ -51,6 +51,9 @@ curl --fail --silent --show-error --max-time 45 --retry 2 \
 (cd "$private" && echo 'f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a  issuer.cer' | shasum -a 256 -c -)
 password=$(openssl rand -hex 32)
 security create-keychain -p "$password" "$APPLE_KEYCHAIN"
+# One temporary keychain signs the universal package and its disk image. Its
+# 90 minutes cover the release job's 80-minute budget for the two submissions
+# and the pilot alike. The keychain is deleted as soon as the step exits.
 security set-keychain-settings -lut 5400 "$APPLE_KEYCHAIN"
 security unlock-keychain -p "$password" "$APPLE_KEYCHAIN"
 security import "$private/issuer.cer" -k "$APPLE_KEYCHAIN"
@@ -74,11 +77,10 @@ if [[ $DNSP_APPLE_MODE == notarize ]]; then
 fi
 unset APPLE_API_ISSUER APPLE_API_KEY_ID
 if [[ -n ${DNSP_APPLE_RELEASE:-} ]]; then
-    # Native builds have already run on their own CPUs. Never execute archive contents here.
-    for arch in x86_64 arm64; do
-        echo "Signing $arch"
-        bash scripts/notarize-macos.sh "dist/macos-$arch" "$arch"
-    done
+    # Both slices have already run on their own CPUs, and an earlier step joined
+    # them without credentials. Never execute package contents here.
+    echo 'Signing the universal package'
+    bash scripts/notarize-macos.sh dist/macos-universal universal
 else
     bash scripts/notarize-macos.sh "dist/macos-$(uname -m)"
 fi

@@ -51,16 +51,33 @@ RestartApplications=no
 SetupLogging=yes
 LicenseFile={#BundleDir}\LICENSE
 UninstallDisplayIcon={app}\bin\dnsp-modern.exe
+; Setup follows the Windows display language. It asks only when that language
+; is not listed below; /LANG=code chooses one explicitly.
+ShowLanguageDialog=auto
+
+[Languages]
+; Each language pairs the wizard texts shipped with the pinned Inno Setup
+; compiler with DNSProxy's own texts in languages\<code>.isl. English comes
+; first: Setup falls back to the first entry. Start Menu shortcut names, the
+; license and messages from the PowerShell service helpers stay in English.
+Name: "en"; MessagesFile: "compiler:Default.isl,languages\en.isl"
+Name: "fr"; MessagesFile: "compiler:Languages\French.isl,languages\fr.isl"
+Name: "de"; MessagesFile: "compiler:Languages\German.isl,languages\de.isl"
+Name: "it"; MessagesFile: "compiler:Languages\Italian.isl,languages\it.isl"
+Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl,languages\es.isl"
+Name: "tr"; MessagesFile: "compiler:Languages\Turkish.isl,languages\tr.isl"
+Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl,languages\ru.isl"
+Name: "ja"; MessagesFile: "compiler:Languages\Japanese.isl,languages\ja.isl"
 
 #ifdef GuiBundleDir
 [Types]
-Name: "full"; Description: "Desktop interface and resolver"
-Name: "compact"; Description: "Resolver only"
-Name: "custom"; Description: "Custom installation"; Flags: iscustom
+Name: "full"; Description: "{cm:TypeFull}"
+Name: "compact"; Description: "{cm:TypeCompact}"
+Name: "custom"; Description: "{cm:TypeCustom}"; Flags: iscustom
 
 [Components]
-Name: "core"; Description: "DNSProxy resolver and service utilities"; Types: full compact custom; Flags: fixed
-Name: "gui"; Description: "Desktop interface with private Python/GTK runtime"; Types: full
+Name: "core"; Description: "{cm:ComponentCore}"; Types: full compact custom; Flags: fixed
+Name: "gui"; Description: "{cm:ComponentGui}"; Types: full
 #endif
 
 [Files]
@@ -83,7 +100,7 @@ Name: "{group}\Uninstall DNSProxy"; Filename: "{uninstallexe}"
 Name: "{group}\DNSProxy desktop"; Filename: "{app}\gui\runtime\bin\pythonw.exe"; Parameters: "-I -B ""{app}\gui\app\gui-bootstrap.py"""; WorkingDir: "{app}\gui"; Components: gui
 
 [Run]
-Filename: "{app}\gui\runtime\bin\pythonw.exe"; Parameters: "-I -B ""{app}\gui\app\gui-bootstrap.py"""; Description: "Open DNSProxy desktop"; Flags: postinstall nowait skipifsilent runasoriginaluser; Components: gui
+Filename: "{app}\gui\runtime\bin\pythonw.exe"; Parameters: "-I -B ""{app}\gui\app\gui-bootstrap.py"""; Description: "{cm:RunDesktop}"; Flags: postinstall nowait skipifsilent runasoriginaluser; Components: gui
 #endif
 
 [InstallDelete]
@@ -158,7 +175,7 @@ begin
       Entry := Processes.ItemIndex(Index);
       if GuiProcessKind(Entry, Prefix) = 1 then
       begin
-        Result := 'Close DNSProxy desktop and utilities using its private runtime before continuing.';
+        Result := CustomMessage('GuiRuntimeInUse');
         Exit;
       end;
     end;
@@ -172,14 +189,14 @@ begin
         Status := Entry.Terminate(0);
         if (Status <> 0) and (Status <> 9) then
         begin
-          Result := 'Close the private GTK background helpers and retry.';
+          Result := CustomMessage('GuiHelpersInUse');
           Exit;
         end;
         Sleep(100);
       end;
     end;
   except
-    Result := 'Could not verify whether the private desktop runtime is in use. Close desktop processes and retry. ' + GetExceptionMessage;
+    Result := CustomMessage('GuiRuntimeUnknown') + ' ' + GetExceptionMessage;
   end;
 end;
 
@@ -198,7 +215,7 @@ var
   Value: String;
 begin
   Value := ExpandConstant('{param:' + Name + '|' + Default + '}');
-  if (Value <> '0') and (Value <> '1') then RaiseException('Use 0 or 1 for /' + Name + '.');
+  if (Value <> '0') and (Value <> '1') then RaiseException(FmtMessage(CustomMessage('SwitchValue'), [Name]));
   Result := Value = '1';
 end;
 
@@ -221,7 +238,7 @@ begin
   Lines[6] := 'StartNow=' + Flag(StartNowBox.Checked);
   Lines[7] := 'MetricsPort=' + MetricsPage.Values[0];
   if not SaveStringsToUTF8File(ConfigPath, Lines, False) then
-    RaiseException('Cannot write setup options.');
+    RaiseException(CustomMessage('OptionsNotWritten'));
 end;
 
 function RunHelper(const Action, Script: String): String;
@@ -237,11 +254,11 @@ begin
   if ConfigPath <> '' then Parameters := Parameters + ' -ConfigFile "' + ConfigPath + '"';
   if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Parameters,
       '', SW_HIDE, ewWaitUntilTerminated, ExitCode) then
-    Result := 'Windows PowerShell could not be started.'
+    Result := CustomMessage('PowerShellNotStarted')
   else if ExitCode <> 0 then
   begin
     if LoadStringFromFile(ErrorPath, ErrorText) then Result := String(ErrorText)
-    else Result := 'Service setup failed. Review the setup log and Windows Services.';
+    else Result := CustomMessage('ServiceSetupFailed');
     Log('Service helper ' + Action + ' failed: ' + Result);
   end;
 end;
@@ -256,48 +273,44 @@ begin
   ExistingService := RegKeyExists(HKLM64, 'SYSTEM\CurrentControlSet\Services\DNSProxy') and
     FileExists(ExpandConstant('{commonappdata}\DNSProxy\installation.json'));
 #ifdef GuiBundleDir
-  ServerPage := CreateInputOptionPage(wpSelectComponents, 'Windows service',
+  ServerPage := CreateInputOptionPage(wpSelectComponents, CustomMessage('ServicePageCaption'),
 #else
-  ServerPage := CreateInputOptionPage(wpLicense, 'Windows service',
+  ServerPage := CreateInputOptionPage(wpLicense, CustomMessage('ServicePageCaption'),
 #endif
-    'Choose how to run DNSProxy.',
-    'The application and Start Menu shortcuts are always installed. The optional service runs in the background. ' +
-    'Adapter DNS settings remain unchanged. Test the resolver before pointing Windows at it.', False, False);
-  ServerPage.Add('Register DNSProxy as a Windows service');
+    CustomMessage('ServicePageDescription'), CustomMessage('ServicePageText'), False, False);
+  ServerPage.Add(CustomMessage('ServiceRegister'));
   ServerPage.Values[0] := ExistingService or SelectedParameter('SERVICE', '0');
   if ExistingService then
   begin
     ServerPage.CheckListBox.Enabled := False;
-    ServerPage.SubCaptionLabel.Caption := 'The existing service and its configuration will be retained.';
+    ServerPage.SubCaptionLabel.Caption := CustomMessage('ServiceRetained');
   end;
-  OptionsPage := CreateInputQueryPage(ServerPage.ID, 'Service options',
-    'Configure the local DNS server.',
-    'Listeners are local only. The bootstrap IP must belong to the selected HTTPS provider.');
-  OptionsPage.Add('DNS port:', False);
-  OptionsPage.Add('HTTPS upstream URL:', False);
-  OptionsPage.Add('Numeric bootstrap IP:', False);
+  OptionsPage := CreateInputQueryPage(ServerPage.ID, CustomMessage('OptionsPageCaption'),
+    CustomMessage('OptionsPageDescription'), CustomMessage('OptionsPageText'));
+  OptionsPage.Add(CustomMessage('OptionPort'), False);
+  OptionsPage.Add(CustomMessage('OptionUpstream'), False);
+  OptionsPage.Add(CustomMessage('OptionBootstrap'), False);
   OptionsPage.Values[0] := ExpandConstant('{param:PORT|53}');
   OptionsPage.Values[1] := ExpandConstant('{param:UPSTREAM|https://cloudflare-dns.com/dns-query}');
   OptionsPage.Values[2] := ExpandConstant('{param:BOOTSTRAP|1.1.1.1}');
   IPv6Box := TNewCheckBox.Create(WizardForm);
   IPv6Box.Parent := OptionsPage.Surface;
   IPv6Box.SetBounds(0, OptionsPage.Edits[2].Top + OptionsPage.Edits[2].Height + ScaleY(12), OptionsPage.SurfaceWidth, ScaleY(20));
-  IPv6Box.Caption := 'Also listen on IPv6 loopback (::1)';
+  IPv6Box.Caption := CustomMessage('OptionIPv6');
   IPv6Box.Checked := SelectedParameter('IPV6', '1');
   AutoStartBox := TNewCheckBox.Create(WizardForm);
   AutoStartBox.Parent := OptionsPage.Surface;
   AutoStartBox.SetBounds(0, IPv6Box.Top + ScaleY(25), OptionsPage.SurfaceWidth, ScaleY(20));
-  AutoStartBox.Caption := 'Start automatically with Windows';
+  AutoStartBox.Caption := CustomMessage('OptionAutoStart');
   AutoStartBox.Checked := SelectedParameter('AUTOSTART', '1');
   StartNowBox := TNewCheckBox.Create(WizardForm);
   StartNowBox.Parent := OptionsPage.Surface;
   StartNowBox.SetBounds(0, AutoStartBox.Top + ScaleY(25), OptionsPage.SurfaceWidth, ScaleY(20));
-  StartNowBox.Caption := 'Start the service after installation';
+  StartNowBox.Caption := CustomMessage('OptionStartNow');
   StartNowBox.Checked := SelectedParameter('STARTNOW', '1');
-  MetricsPage := CreateInputQueryPage(OptionsPage.ID, 'Local traffic monitoring',
-    'Choose whether desktop monitoring can read this service.',
-    'Metrics are read-only and listen only on 127.0.0.1. Use 0 to disable monitoring. Existing service settings are retained on upgrade.');
-  MetricsPage.Add('Loopback metrics port (0 disables):', False);
+  MetricsPage := CreateInputQueryPage(OptionsPage.ID, CustomMessage('MetricsPageCaption'),
+    CustomMessage('MetricsPageDescription'), CustomMessage('MetricsPageText'));
+  MetricsPage.Add(CustomMessage('MetricsPort'), False);
 #ifdef GuiBundleDir
   MetricsPage.Values[0] := ExpandConstant('{param:METRICSPORT|9090}');
 #else
@@ -334,12 +347,12 @@ begin
   if CompareText(RemoveBackslashUnlessRoot(ExpandFileName(WizardDirValue)),
       ExpandConstant('{autopf}\DNSProxy')) <> 0 then
   begin
-    Result := 'Install DNSProxy in the protected default Program Files folder.';
+    Result := CustomMessage('DefaultFolderRequired');
     Exit;
   end;
   if DirExists(ExpandConstant('{app}\gui')) and not GuiSelected then
   begin
-    Result := 'This installation includes the desktop interface. Use the GUI setup with its desktop component selected, or uninstall it through Windows Apps first.';
+    Result := CustomMessage('GuiSetupRequired');
     Exit;
   end;
   Result := CloseGuiRuntime(False);
@@ -370,8 +383,7 @@ end;
 procedure CurPageChanged(CurPageID: Integer);
 begin
   if (CurPageID = wpFinished) and (SetupFailure <> 0) then
-    WizardForm.FinishedLabel.Caption := 'DNSProxy program files were installed, but Windows service setup failed. ' +
-      'Review the error and setup log, then rerun setup or remove DNSProxy through Windows Apps.';
+    WizardForm.FinishedLabel.Caption := CustomMessage('ServiceSetupFailedFinish');
 end;
 
 procedure DeinitializeSetup;

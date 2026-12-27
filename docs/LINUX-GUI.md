@@ -23,6 +23,8 @@ test traffic. The rates describe that short run.
 
 ![Live DNS query activity and client reply latency in Dark mode](images/linux-gui-poc-live-activity.png)
 
+The window follows your session's language in
+[ten languages](DESKTOP-GUI.md#languages).
 Choose **Preferences → Appearance** to switch between Dark, Light and System.
 In the Light view below, sampling is paused. **Refresh now** takes one sample
 without resuming automatic updates.

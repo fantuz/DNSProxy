@@ -50,17 +50,17 @@ for arch in amd64 arm64; do
     packages+=("dnsp-modern-${version}-windows-${arch}-gui-setup.exe")
     packages+=("dnsp-modern-${version}-windows-${arch}-gui-sources.zip")
 done
-for arch in x86_64 arm64; do
-    packages+=("dnsp-modern-${version}-macos-${arch}.tar.gz")
-done
+# One universal archive and disk image serve Intel and Apple Silicon Macs.
+packages+=("dnsp-modern-${version}-macos-universal.tar.gz")
+packages+=("dnsp-modern-${version}-macos-universal.dmg")
 shopt -s nullglob
-present=(*.deb *.rpm *.zip *.tar.gz *.exe)
+present=(*.deb *.rpm *.zip *.tar.gz *.exe *.dmg)
 if (( ${#present[@]} != ${#packages[@]} )); then
     echo "Expected ${#packages[@]} packages, found ${#present[@]}" >&2
     exit 1
 fi
 for pkg in "${packages[@]}"; do
-    if [[ ! -s "$pkg" ]]; then
+    if [[ ! -f "$pkg" || -L "$pkg" || ! -s "$pkg" ]]; then
         echo "Missing release package $pkg" >&2
         exit 1
     fi
