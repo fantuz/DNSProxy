@@ -142,9 +142,11 @@ and `ja`.
   never leaves a second set and this guide matches what you see; the license;
   messages from the PowerShell service helpers, including validation errors
   for a port or upstream; and the **Modify DNSProxy service** dialog.
-- Simplified Chinese and Greek are not offered yet. The pinned Inno Setup
-  compiler ships no wizard texts for them, so Setup stays in English there
-  while the [desktop interface](DESKTOP-GUI.md#languages) is translated.
+- Setup has no Simplified Chinese or Greek, by decision. The pinned Inno Setup
+  compiler ships no wizard texts for these two languages, and third-party
+  wizard files are not added to the build. On such a system Setup offers its
+  eight languages, English first; the
+  [desktop interface](DESKTOP-GUI.md#languages) is translated into both.
 - DNSProxy's own texts were produced by machine and have not yet been reviewed
   by native speakers. Corrections are welcome. Each language is one file,
   `packaging/windows/languages/<code>.isl`, with the same entries as `en.isl`.
