@@ -95,7 +95,7 @@ footer{border-top:1px solid var(--line);padding:25px 0 45px;color:var(--sub);fon
 <section class="hero">
 <div><div class="tag">Network guide</div>
 <h1>DNSProxy<span>.</span></h1>
-<p>Follow a DNS query from a local application to a DNS-over-HTTPS resolver and back. Meet the forwarder and its desktop monitor.</p>
+<p>DNSProxy forwards ordinary UDP and TCP DNS queries to a DNS-over-HTTPS resolver. The desktop monitor shows query activity and latency.</p>
 <a class="cta" href="https://github.com/fantuz/DNSProxy/releases/latest">Get DNSProxy &nbsp; ↗</a></div>
 <svg aria-hidden="true" viewBox="0 0 480 270"><rect width="480" height="270" fill="#3147dd"/>
 <g fill="none" stroke="#fffbeb" stroke-width="2">
@@ -124,12 +124,12 @@ footer{border-top:1px solid var(--line);padding:25px 0 45px;color:var(--sub);fon
 <aside><h2>One lookup, round trip</h2><p>DNSProxy grew out of DNS transport experiments around 2009–2010. The current C forwarder is called dnsp-modern.</p></aside>
 <div>
 <article>
-<small>01 / Client</small><h3>A familiar question</h3>
+<small>01 / Client</small><h3>Receive the DNS query</h3>
 <p>An application needs the address of a name such as example.com. The local DNS client sends an ordinary DNS question over UDP or TCP to DNSProxy. Applications can keep using their usual DNS interface.</p>
 <a href="https://github.com/fantuz/DNSProxy/blob/master/docs/TCP_SESSIONS.md">TCP sessions ↗</a>
 </article>
 <article>
-<small>02 / Forwarder</small><h3>A second lookup can be quicker</h3>
+<small>02 / Forwarder</small><h3>Check the cache</h3>
 <p>The optional memory cache starts disabled. When it is enabled, DNSProxy can answer an eligible repeat question from a stored response while it is still fresh. Other questions continue to the upstream resolver.</p>
 <a href="https://github.com/fantuz/DNSProxy/blob/master/README.md#optional-in-memory-answer-cache">Cache behaviour ↗</a>
 </article>
@@ -139,7 +139,7 @@ footer{border-top:1px solid var(--line);padding:25px 0 45px;color:var(--sub);fon
 <a href="https://github.com/fantuz/DNSProxy/blob/master/README.md#architecture-and-protocol-scope">Transport details ↗</a>
 </article>
 <article>
-<small>04 / Return</small><h3>Watch the replies</h3>
+<small>04 / Return</small><h3>Return the response</h3>
 <p>DNSProxy returns the response to the client. In the optional desktop interface you can follow query activity, latency and service statistics. The interface can control a resolver it started. It monitors an existing service in read-only mode.</p>
 <a href="https://github.com/fantuz/DNSProxy/blob/master/docs/DESKTOP-GUI.md">Desktop guide ↗</a>
 </article>
