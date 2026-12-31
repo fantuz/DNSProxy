@@ -18,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 REPO = "fantuz/DNSProxy"
 README = "README.md"
+WEBSITE = "https://fantuz.github.io/DNSProxy/"
 BLOCK = re.compile(r"<!-- project-badges:start -->\n(.*?)\n<!-- project-badges:end -->", re.S)
 BADGE = re.compile(r'<a href="([^"]+)"><img src="([^"]+)" alt="([^"]*)"((?: height="\d+")?)></a>')
 CALL_TO_ACTION = "style=for-the-badge"
@@ -133,7 +134,7 @@ class ProjectPage(unittest.TestCase):
                 if href.startswith("https://www.rfc-editor.org/rfc/"):
                     self.assertIsNotNone(rfc)
                     self.assertTrue(href.endswith(f"/rfc{rfc.group(1)}"))
-                elif href.startswith(f"https://github.com/{REPO}/"):
+                elif href.startswith(f"https://github.com/{REPO}/") or href == WEBSITE:
                     pass
                 else:
                     self.assertIsNone(EXTERNAL.match(href), "a file in this repository")
