@@ -31,6 +31,14 @@ For performance claims, include the workload, revision, raw measurements and
 enough information to repeat the run. [C maintenance](docs/C_MAINTENANCE.md) ·
 [Benchmark instructions](bench/README.md)
 
+For changes to the project page or a guide, check the badge table, the guide
+index and every relative link. Reference text lives in the guides; the project
+page links to it. [All guides](docs/README.md)
+
+```sh
+python3 -I packaging/test_readme_badges.py
+```
+
 Describe the user-visible change and the checks you ran in the pull request.
 GitHub runs `DNSProxy PR checks` against the proposed merge. The project’s
 conduct guidelines apply in issues, pull requests and discussions.

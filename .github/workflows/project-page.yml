@@ -1,0 +1,35 @@
+name: Project page and guides
+
+# One short Linux job. It reads Markdown only, so it runs for changes to the
+# project page, the guides, the screenshots or the version they name.
+on:
+  pull_request:
+    paths:
+      - 'README.md'
+      - 'VERSION'
+      - 'CONTRIBUTING.md'
+      - 'docs/*.md'
+      - 'docs/images/**'
+      - 'packaging/README-packaging.md'
+      - 'packaging/test_readme_badges.py'
+      - '.github/workflows/project-page.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: project-page-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  page:
+    name: Badges, links and screenshots
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the badge table, the guide index and every relative link
+        run: python3 -I packaging/test_readme_badges.py -v
