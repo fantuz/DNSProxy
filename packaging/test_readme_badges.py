@@ -66,7 +66,7 @@ def anchors(path):
 
 def guides():
     """The project page and every guide whose links this test follows."""
-    paths = [README, "CONTRIBUTING.md", "packaging/README-packaging.md", "docs/images/README.md"]
+    paths = [README, "CONTRIBUTING.md", "SECURITY.md", "packaging/README-packaging.md", "docs/images/README.md"]
     paths += sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "docs").glob("*.md"))
     return paths
 
@@ -167,10 +167,42 @@ class ProjectPage(unittest.TestCase):
         contains = re.findall(r"Release (\d+\.\d+\.\d+) contains", read("docs/INSTALL.md"))
         self.assertEqual(contains, [version])
 
+    def test_every_option_in_the_guide_is_on_the_page(self):
+        """The options-by-purpose table names each flag of docs/OPTIONS.md."""
+        flags = set()
+        for line in read("docs/OPTIONS.md").split("\n"):
+            if line.startswith("| `-"):
+                flags.update(re.findall(r"`(--?[A-Za-z][\w-]*)", line.split("|")[1]))
+        self.assertGreaterEqual(len(flags), 30)
+        start = self.page.index("### Options by purpose")
+        table = self.page[start:self.page.index("\n\n", self.page.index("| --- |", start))]
+        on_page = set(re.findall(r"`(--?[A-Za-z][\w-]*)", table))
+        self.assertEqual(flags - on_page, set(), "missing from the page")
+        self.assertEqual(on_page - flags, set(), "not in docs/OPTIONS.md")
+
+    def test_security_overview_matches_the_policy(self):
+        policy = read("SECURITY.md")
+        self.assertIn("## Security and release assurance", policy)
+        self.assertIn("(SECURITY.md#security-and-release-assurance)", self.page)
+        # Statements both pages make must stay true of the repository.
+        self.assertIn("interval: weekly", read(".github/dependabot.yml"))
+        workflow = read(".github/workflows/dnsp-modern.yml")
+        self.assertIn("environment: apple-signing", workflow)
+        self.assertIn("scripts/verify-release-assets.py", workflow)
+        self.assertIn("unsigned", read("docs/WINDOWS.md"))
+        unpinned = []
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            for line in path.read_text(encoding="utf-8").split("\n"):
+                match = re.match(r"\s*(?:- )?uses: (\S+)", line)
+                if match and not match.group(1).startswith("./"):
+                    if not re.search(r"@[0-9a-f]{40}$", match.group(1)):
+                        unpinned.append(f"{path.name}: {match.group(1)}")
+        self.assertEqual(unpinned, [], "every action is pinned to a commit")
+
     def test_images_exist_have_alt_text_and_are_described(self):
         notes = read("docs/images/README.md")
         shown = re.findall(r'<img src="([^"]+)"[^>]*?alt="([^"]*)"', self.page.split("<!-- project-badges:end -->")[1])
-        self.assertGreaterEqual(len(shown), 3)
+        self.assertGreaterEqual(len(shown), 5)
         for src, alt in shown:
             with self.subTest(image=src):
                 self.assertTrue((ROOT / src).is_file())

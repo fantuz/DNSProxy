@@ -1,18 +1,21 @@
 name: Project page and guides
 
-# One short Linux job. It reads Markdown only, so it runs for changes to the
-# project page, the guides, the screenshots or the version they name.
+# One short Linux job. It reads files only. It runs for changes to the project
+# page, the guides, the security policy, the screenshots, the version they
+# name, and the workflows, whose action pins it checks.
 on:
   pull_request:
     paths:
       - 'README.md'
       - 'VERSION'
       - 'CONTRIBUTING.md'
+      - 'SECURITY.md'
       - 'docs/*.md'
       - 'docs/images/**'
       - 'packaging/README-packaging.md'
       - 'packaging/test_readme_badges.py'
-      - '.github/workflows/project-page.yml'
+      - '.github/workflows/*.yml'
+      - '.github/dependabot.yml'
   workflow_dispatch:
 
 permissions:

@@ -3,14 +3,16 @@
 [← All guides](../README.md) · [Project page](../../README.md)
 
 The [project page](../../README.md) shows three screenshots of the GTK 4
-desktop monitor. All three are captures of the window alone, 1120 × 920
-pixels. They were last refreshed on 2026-12-24.
+desktop monitor and two details cut from the first one. The three are captures
+of the window alone, 1120 × 920 pixels. They were last refreshed on 2026-12-24.
 
 | File | What it shows | Data |
 | --- | --- | --- |
 | `linux-gui-poc-live-activity.png` | **Overview** in Dark mode with the **Live** indicator: query rate, peak rate, satisfied queries, mean upstream time and the two charts. | A local `dnsp-modern` answers test queries on loopback. The rates describe that short run. |
 | `linux-gui-poc-demo-startup-options.png` | **Startup options** in Dark mode: each resolver setting as a read-only On/Off control. | Demo mode. All values are synthetic and no DNS request or listener is created. |
 | `linux-gui-poc-demo-overview.png` | **Overview** in Light mode with sampling paused. | Demo mode, synthetic values. |
+| `monitor-controls.png` | The action strip: status pill, **Pause**, **Refresh now**, **Resolver options…**, **Start resolver**, **Stop launched resolver** and **Monitoring connection**. | A crop of `linux-gui-poc-live-activity.png`, no other change. |
+| `monitor-charts.png` | The tab row, the four headline tiles and the two charts. | A crop of `linux-gui-poc-live-activity.png`, no other change. |
 
 ## How they were made
 
