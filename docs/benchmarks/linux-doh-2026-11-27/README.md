@@ -104,7 +104,7 @@ curl -fsS http://127.0.0.1:9090/metrics |
 ```
 
 Keep the cache configured as you normally use it. The miss workload disables
-the answer cache to measure forwarding cost. [Metrics and observability](../../../README.md#metrics-and-observability)
+the answer cache to measure forwarding cost. [Metrics and observability](../../METRICS.md)
 
 ## Event-loop experiment
 

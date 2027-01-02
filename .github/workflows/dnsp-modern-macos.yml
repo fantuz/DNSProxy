@@ -72,6 +72,10 @@ jobs:
           "$portable/dnsp-modern" --version
       - name: Join two real slices with Apple's lipo and codesign, as the release does
         run: bash tests/test_merge_universal.sh
+      # No identity or Apple service is involved: stand-in tools for the whole
+      # step, then the real macOS base64, od, awk, openssl and security for its helpers.
+      - name: Test the release keychain step and its helpers on this Mac
+        run: python3 -m unittest discover -s tests -p test_apple_keychain.py -v
       - name: Open the native monitor and test resolver ownership without Homebrew
         run: |
           set -o pipefail

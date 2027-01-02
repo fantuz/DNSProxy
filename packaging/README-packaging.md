@@ -62,7 +62,7 @@ with an address for that provider before switching the system resolver.
 
 On a system with QUIC-capable libcurl, such as Debian 13, append
 `--upstream-http=prefer-h3` to an `ExecStart` override. Check negotiated versions
-in the loopback metrics. [Upstream HTTP/3 configuration](../README.md#optional-upstream-http3)
+in the loopback metrics. [Upstream HTTP/3 configuration](../docs/OPTIONS.md#optional-upstream-http3)
 
 ```sh
 dig @127.0.0.1 -p 5300 example.com A
@@ -109,8 +109,8 @@ source ZIPs, one universal macOS archive and one universal macOS disk image. Pac
 
 Starting with **4.16.0**, [macOS downloads](../docs/MACOS.md#download-and-start)
 include a DMG for desktop installation and a TAR.GZ for the full toolset.
-Choose the build for your processor. Both packages contain the same native
-`DNSProxy.app` for that processor. The app, including advanced controls, runs
+One universal download runs natively on Apple Silicon and Intel Macs. Both
+packages contain the same native `DNSProxy.app`. The app, including advanced controls, runs
 without Homebrew, GTK, Python or Rosetta.
 
 **4.15.1** was the first release with Developer ID signatures and Apple
