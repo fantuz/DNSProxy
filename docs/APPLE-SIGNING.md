@@ -109,11 +109,11 @@ or attach them to a run, issue or PR.
 
 | Secret | Contents |
 | --- | --- |
-| `APPLE_CERTIFICATE_P12` | Base64 of a password-protected PKCS#12 export of the Developer ID Application identity |
+| `APPLE_CERTIFICATE_P12` | Base64 of the binary, password-protected PKCS#12 export of the Developer ID Application identity |
 | `APPLE_CERTIFICATE_PASSWORD` | Password for that export |
 | `APPLE_SIGN_ID` | 40 hex characters identifying the signing certificate in the keychain |
 | `APPLE_TEAM_ID` | 10-character Apple Developer team identifier |
-| `APPLE_API_KEY_P8` | Base64 of the App Store Connect team API key, needed only for notarization |
+| `APPLE_API_KEY_P8` | The App Store Connect team API key, needed only for notarization: Base64 of the `.p8` file, or its PEM text |
 | `APPLE_API_KEY_ID` | App Store Connect key identifier |
 | `APPLE_API_ISSUER` | App Store Connect issuer UUID |
 
@@ -124,6 +124,27 @@ The signing step uses a temporary keychain on an ephemeral hosted Mac.
 It verifies the [Apple G2 intermediate](https://www.apple.com/certificateauthority/)
 against a pinned digest before import. When changing the issuer, verify the
 new intermediate independently and update the pin in a reviewed change.
+
+The keychain step checks the encodings before it creates a keychain or
+contacts any host: the `.p12` value must decode to a PKCS#12 file, and in
+notarize mode the `.p8` value must be, or decode to, a PEM private key that
+parses. A raw PEM key is never Base64-decoded, and a refusal names the
+secret, never a value. The step adds its temporary keychain in front of the
+keychain search list and restores the list when it ends, whether it
+succeeded or failed.
+
+The Developer ID Application certificate identifies the team, not this
+project. The one that signed 4.15.1 belongs to team `Z5RR42UDV5`, has
+SHA-256 `BBECDFD49B99909E8346094186FC534AA019FDBCFB1F69DE182B1E07F303D262`
+and is valid until 22 January 2028. On a Mac,
+`codesign --display --verbose=4` on a downloaded tool prints
+`TeamIdentifier=Z5RR42UDV5`; a different team identifier means the file was
+not signed by this project. Releases signed before the certificate expires
+keep working. Signing after that date needs a new certificate, with
+`APPLE_CERTIFICATE_P12`, `APPLE_CERTIFICATE_PASSWORD` and `APPLE_SIGN_ID`
+updated. Do not revoke the old certificate as part of a renewal: Apple stops
+software signed with a revoked Developer ID certificate from being installed
+or launched. A team can hold five Developer ID Application certificates.
 
 To suspend signing, reject pending deployments and remove access to the
 environment secrets. For suspected compromise, follow the [security
@@ -139,5 +160,9 @@ tampering, Gatekeeper failures and unmount retries. They check the join of
 the two builds and its refusals, signing order, acceptance receipts, hashes
 and the two-slice check. On a Mac, `bash tests/test_merge_universal.sh` joins
 two small real programs with Apple's own `lipo` and `codesign`; the native CI
-jobs run it on both architectures. Real Developer ID signing, timestamping, notarization and
+jobs run it on both architectures. `python3 -m unittest discover -s tests -p
+test_apple_keychain.py` runs the keychain step against stand-in tools: wrong
+secret encodings, every later failure and the cleanup after each. On the
+native CI Macs it also runs the encoding and search-list helpers against the
+real system tools. Real Developer ID signing, timestamping, notarization and
 Gatekeeper checks need a Mac. See [Apple's notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow).
